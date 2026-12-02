@@ -91,12 +91,18 @@ async function getCustomerFromBearer(request, env) {
 export async function handleCustomerEmailAuth(request, env) {
   const url = new URL(request.url);
   if (request.method === "POST" && url.pathname === "/api/auth/customer/resend-verification") {
-    const user = await getCustomerFromBearer(request, env);
-    if (!user) return json({ success: false, message: "Customer session required" }, 401);
     try {
-      const result = await issueToken(env, user, "VERIFY_EMAIL");
-      if (result.limited) return json({ success: false, message: "Too many verification emails. Try again later." }, 429);
-      return json({ success: true, message: "Verification email sent." });
+      const body = await request.json().catch(() => ({}));
+      const bearerUser = await getCustomerFromBearer(request, env);
+      const email = String(body.email || "").trim().toLowerCase();
+      const user = bearerUser || (email ? await env.DB.prepare(
+        "SELECT id,name,email FROM users WHERE lower(email)=? AND role='customer' AND status='active' AND email_verification_required=1 LIMIT 1"
+      ).bind(email).first() : null);
+      if (user) {
+        const result = await issueToken(env, user, "VERIFY_EMAIL");
+        if (result.limited) return json({ success: true, message: "If verification is pending, a new email will be sent shortly." });
+      }
+      return json({ success: true, message: "If verification is pending, a new email will be sent shortly." });
     } catch {
       return json({ success: false, message: "Could not send verification email. Check email provider configuration." }, 503);
     }
