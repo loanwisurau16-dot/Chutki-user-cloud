@@ -1288,7 +1288,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               ) : (
                 <tr>
                   <th scope="row" style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                    🪙 Pay via UPI/Card/Wallet for {cashbackPercent}% cashback
+                    🪙 Pay via Wallet for {cashbackPercent}% cashback
                   </th>
                   <td style={{ fontSize: '0.72rem', color: '#64748b' }}>₹0</td>
                 </tr>
