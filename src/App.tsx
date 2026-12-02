@@ -1,7 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
-import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
-import { db } from './firebase';
 import { activateCustomerMembership, addCustomerFavorite, addCustomerRiderTip, addCustomerSavedStore, cancelCustomerAccountDeletion, cancelCustomerOrders, createCustomerOrder, createWalletRequest, customerLogout, getCustomerAccountDeletion, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerPublicSettings, getCustomerSavedStores, getCustomerSession, getCustomerWallet, removeCustomerFavorite, removeCustomerSavedStore, requestCustomerRefund, scheduleCustomerAccountDeletion, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
@@ -137,7 +134,7 @@ function loadSavedUsedUtrs(): string[] {
 }
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [currentUser, setCurrentUser] = useState<{ uid: string; email: string; emailVerified: boolean; displayName?: string | null; phoneNumber?: string | null } | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
   const activeUid = currentUser?.uid || null;
@@ -564,7 +561,7 @@ export default function App() {
             uid: user.id,
             email: user.email,
             emailVerified: true,
-          } as User);
+          });
         }
       })
       .catch(() => {
@@ -585,8 +582,6 @@ export default function App() {
 
   // Global public real-time RTDB listeners (syncs live stores, menus, settings)
   useEffect(() => {
-    const unsubs: Array<() => void> = [];
-
     let settingsCancelled = false;
     void getCustomerPublicSettings().then(({ settings: publicSettings }) => {
       if (settingsCancelled) return;
@@ -659,19 +654,10 @@ export default function App() {
         }
       });
 
-    unsubs.push(
-      onValue(ref(db, 'deliveryPartners'), (snap) => {
-        const val = snap.val() as Record<string, DeliveryPartner> | null;
-        if (val && Object.keys(val).length > 0) {
-          setDeliveryPartners(val);
-        }
-      })
-    );
 
     return () => {
       catalogCancelled = true;
       settingsCancelled = true;
-      unsubs.forEach((fn) => fn());
     };
   }, [pushNotification, showToast]);
 
@@ -2241,31 +2227,7 @@ export default function App() {
     showToast('Signed out successfully.', 'info');
   };
 
-  // 30-Day Auto-deletion compliance check
-  useEffect(() => {
-    if (!customerProfile) return;
-    const status = checkAccount30DayAutoDeleteStatus(customerProfile);
-    if (!status.isScheduled || !status.isExpired) return;
-    let cancelled = false;
-    void (async () => {
-      if (activeUid) {
-        try {
-          await set(ref(db, `customers/${activeUid}`), null);
-        } catch {
-          // Proceed with local cleanup and logout even if remote node was already removed
-        }
-      }
-      if (cancelled) return;
-      handleLogout();
-      showToast(
-        '⚠️ Your account and personal data were automatically deleted after 30 days as requested.',
-        'info'
-      );
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [customerProfile, activeUid, showToast]);
+  // Account deletion is scheduled in D1; automatic purge requires the production retention cron.
 
   const handleScheduleAccountDelete = useCallback(async () => {
     if (!activeUid) return;
@@ -2450,7 +2412,7 @@ export default function App() {
                 uid: user.id,
                 email: user.email,
                 emailVerified: true,
-              } as User);
+              });
             }}
           />
         )}
