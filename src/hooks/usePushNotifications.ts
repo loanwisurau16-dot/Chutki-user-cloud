@@ -215,7 +215,7 @@ export function usePushNotifications(
           const welcomeNotif: AppNotification = {
             id: `welcome_${Date.now()}`,
             title: '🔔 Chutki Alerts Active!',
-            body: 'Aapko live order status, rider delivery PIN aur offers ke alerts milenge.',
+            body: 'Device notifications are enabled for alerts while Chutki is active. Background order push is not connected yet.',
             tag: 'gb-welcome-push',
             type: 'SYSTEM',
             targetTab: 'home',
@@ -248,7 +248,7 @@ export function usePushNotifications(
         const welcomeNotif: AppNotification = {
           id: `welcome_${Date.now()}`,
           title: '🔔 Chutki Alerts Active!',
-          body: 'You will now receive live order updates, rider arrival PIN & deal alerts.',
+          body: 'Browser notifications are enabled for alerts while Chutki is active. Background order push is not connected yet.',
           tag: 'gb-welcome-push',
           type: 'SYSTEM',
           targetTab: 'home',
@@ -291,7 +291,7 @@ export function usePushNotifications(
       read: false,
     };
     pushNotification(testNotif, true);
-    return { granted: true, message: '🔔 Test notification sent!' };
+    return { granted: true, message: 'Local test notification displayed. Remote push is not configured yet.' };
   }, [enablePushNotifications, permission, pushNotification]);
 
   return {
