@@ -225,6 +225,32 @@ export async function submitCustomerFeedback(subject: string, message: string): 
   return cloudflareRequest('/api/customer/feedback', { method: 'POST', body: { subject, message } });
 }
 
+
+export async function getCustomerSavedStores(): Promise<{ stores: Array<Record<string, unknown>> }> {
+  return cloudflareRequest('/api/customer/saved-stores');
+}
+
+export async function addCustomerSavedStore(store_id: string): Promise<void> {
+  await cloudflareRequest('/api/customer/saved-stores', { method: 'POST', body: { store_id } });
+}
+
+export async function removeCustomerSavedStore(store_id: string): Promise<void> {
+  await cloudflareRequest('/api/customer/saved-stores', { method: 'DELETE', body: { store_id } });
+}
+
+export async function getCustomerAccountDeletion(): Promise<{ request: { requested_at: string; scheduled_for: string; cancelled_at: string | null } | null }> {
+  return cloudflareRequest('/api/customer/account-deletion');
+}
+
+export async function scheduleCustomerAccountDeletion(): Promise<{ scheduled_for: string }> {
+  return cloudflareRequest('/api/customer/account-deletion', { method: 'POST', body: {} });
+}
+
+export async function cancelCustomerAccountDeletion(): Promise<void> {
+  await cloudflareRequest('/api/customer/account-deletion', { method: 'DELETE', body: {} });
+}
+
+
 export { CLOUDFLARE_API_BASE };
 
 
