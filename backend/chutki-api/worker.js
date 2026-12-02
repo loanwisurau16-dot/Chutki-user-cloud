@@ -1258,6 +1258,7 @@ if (
         o.handling_fee_paise,
         o.rider_tip_paise,
         o.coupon_code,
+        o.delivery_otp_expires_at,
         o.created_at,
         o.updated_at
       FROM orders o
@@ -1281,9 +1282,23 @@ if (
         LEFT JOIN products p ON p.id=oi.product_id
         WHERE oi.order_id = ?
       `).bind(order.id).all();
-
+      let deliveryOtp = "";
+      if (order.checkout_request_id && !["delivered","cancelled"].includes(String(order.status||"").toLowerCase())) {
+        const hmacKey = await crypto.subtle.importKey("raw",new TextEncoder().encode(String(env.JWT_SECRET||"")),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+        const signature = await crypto.subtle.sign("HMAC",hmacKey,new TextEncoder().encode(String(order.checkout_request_id)));
+        const otpValue = new DataView(signature).getUint32(0,false);
+        deliveryOtp = String(otpValue%9000+1000);
+        if (!order.delivery_otp_expires_at || Date.parse(order.delivery_otp_expires_at)<=Date.now()) {
+          const renewed = new Date(Date.now()+24*60*60*1000).toISOString();
+          const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryOtp));
+          const hash = Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");
+          await env.DB.prepare("UPDATE orders SET delivery_otp_hash=?,delivery_otp_expires_at=? WHERE checkout_request_id=? AND LOWER(status) NOT IN ('delivered','cancelled')").bind(hash,renewed,order.checkout_request_id).run();
+          order.delivery_otp_expires_at = renewed;
+        }
+      }
       orders.push({
         ...order,
+        delivery_otp: deliveryOtp,
         items: itemResult.results || []
       });
     }
