@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from 'firebase/auth';
 import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
 import { db } from './firebase';
-import { addCustomerFavorite, addCustomerSavedStore, cancelCustomerAccountDeletion, createCustomerOrder, createWalletRequest, customerLogout, getCustomerAccountDeletion, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerPublicSettings, getCustomerSavedStores, getCustomerSession, getCustomerWallet, removeCustomerFavorite, removeCustomerSavedStore, scheduleCustomerAccountDeletion, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
+import { activateCustomerMembership, addCustomerFavorite, addCustomerRiderTip, addCustomerSavedStore, cancelCustomerAccountDeletion, cancelCustomerOrders, createCustomerOrder, createWalletRequest, customerLogout, getCustomerAccountDeletion, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerPublicSettings, getCustomerSavedStores, getCustomerSession, getCustomerWallet, removeCustomerFavorite, removeCustomerSavedStore, requestCustomerRefund, scheduleCustomerAccountDeletion, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
   CartItem,
@@ -1322,41 +1322,20 @@ export default function App() {
 
     setIsActivatingPlus(true);
     try {
-      const activeUntil = Date.now() + plusValidityDays * 24 * 60 * 60 * 1000;
-      const txResult = await runTransaction(
-        ref(db, `customers/${activeUid}/walletBalance`),
-        (bal) => {
-          const cur = Number(bal || 0);
-          if (cur < plusPlanPrice) return;
-          return Number((cur - plusPlanPrice).toFixed(2));
-        }
-      );
-      if (!txResult.committed) {
-        triggerHaptic('error');
-        showToast('Insufficient Wallet balance for Chutki Plus!', 'danger');
-        return;
+      await activateCustomerMembership(Math.round(plusPlanPrice * 100), plusValidityDays);
+      const wallet = await getCustomerWallet();
+      setCustomerProfile((prev) => ({ ...(prev || {}), walletBalance: Number(wallet.balance_paise || 0) / 100, plusActiveUntil: Date.now() + plusValidityDays * 86400000 }));
+      const txMap: Record<string, WalletTransaction> = {};
+      for (const tx of wallet.transactions || []) {
+        const id = String(tx.id || crypto.randomUUID());
+        txMap[id] = { type: String(tx.type || 'CREDIT').toUpperCase() === 'DEBIT' ? 'DEBIT' : 'CREDIT', amount: Number(tx.amount_paise || 0) / 100, note: String(tx.note || ''), createdAt: tx.created_at ? Date.parse(String(tx.created_at)) : Date.now() };
       }
-      await update(ref(db, `customers/${activeUid}`), {
-        plusActiveUntil: activeUntil,
-        updatedAt: Date.now(),
-      });
-      await push(ref(db, `walletTransactions/${activeUid}`), {
-        type: 'DEBIT',
-        amount: plusPlanPrice,
-        note: `👑 Chutki Plus ${plusValidityDays}-Day Free Delivery Pass`,
-        createdAt: Date.now(),
-      });
+      setWalletTransactions(txMap);
       triggerHaptic('success');
-      showToast(
-        `👑 Chutki Plus Activated for ${plusValidityDays} days! Enjoy FREE delivery.`,
-        'success'
-      );
+      showToast(`👑 Chutki Plus Activated for ${plusValidityDays} days! Enjoy FREE delivery.`, 'success');
     } catch (err) {
       triggerHaptic('error');
-      showToast(
-        err instanceof Error ? err.message : 'Could not activate Chutki Plus. Try again.',
-        'danger'
-      );
+      showToast(err instanceof Error ? err.message : 'Could not activate Chutki Plus. Try again.', 'danger');
     } finally {
       setIsActivatingPlus(false);
     }
@@ -2073,33 +2052,9 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      if (payVia === 'WALLET') {
-        const txRes = await runTransaction(
-          ref(db, `customers/${activeUid}/walletBalance`),
-          (bal) => {
-            const cur = Number(bal || 0);
-            if (cur < cleanTip) return;
-            return Number((cur - cleanTip).toFixed(2));
-          }
-        );
-        if (!txRes.committed) {
-          triggerHaptic('error');
-          showToast('Insufficient Wallet balance!', 'danger');
-          return;
-        }
-        await push(ref(db, `walletTransactions/${activeUid}`), {
-          type: 'DEBIT',
-          amount: cleanTip,
-          note: `🛵 Rider tip for order #${group.groupKey.slice(-6)}`,
-          createdAt: Date.now(),
-        });
-      }
-
-      await update(ref(db, `orders/${primaryOrder.orderId}`), {
-        riderTip: Number(primaryOrder.riderTip || 0) + cleanTip,
-        totalAmount: Number((Number(primaryOrder.totalAmount || 0) + cleanTip).toFixed(2)),
-        updatedAt: Date.now(),
-      });
+      await addCustomerRiderTip(primaryOrder.orderId, cleanTip * 100, payVia);
+      const wallet = await getCustomerWallet();
+      setCustomerProfile((prev) => ({ ...(prev || {}), walletBalance: Number(wallet.balance_paise || 0) / 100 }));
       setTipRiderGroupKey(null);
       triggerHaptic('success');
       showToast(`❤️ ₹${cleanTip} tip added for your delivery partner!`, 'success');
@@ -2162,26 +2117,7 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      await update(ref(db, `orders/${order.orderId}`), {
-        refundStatus: 'REQUESTED',
-        refundReason: cleanReason,
-        refundMethod: method,
-        refundRequestedAt: requestedAt,
-        updatedAt: requestedAt,
-      });
-      await push(ref(db, 'refundRequests'), {
-        orderId: order.orderId,
-        customerUid: activeUid,
-        customerName: customerProfile?.name || 'Customer',
-        customerPhone: customerProfile?.phone || '',
-        restaurantId: order.restaurantId,
-        amount: Number(order.totalAmount || 0),
-        reason: cleanReason,
-        method,
-        note: cleanNote,
-        status: 'REQUESTED',
-        createdAt: requestedAt,
-      });
+      await requestCustomerRefund(order.orderId, [cleanReason, `Requested method: ${method}`, cleanNote].filter(Boolean).join(' | '));
       recordRateLimitedAction(actionRateHistoryRef.current, 'REFUND');
       setRefundOrderTarget(null);
       triggerHaptic('success');
@@ -2277,18 +2213,7 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      await Promise.all(
-        targetGroup.orders.map((o) =>
-          update(ref(db, `orders/${o.orderId}`), {
-            status: 'CANCELLED',
-            cancelledBy: 'CUSTOMER',
-            cancelReason: cleanReason,
-            cancelledAt: nowTs,
-            'statusTimestamps/CANCELLED': nowTs,
-            updatedAt: nowTs,
-          })
-        )
-      );
+      await cancelCustomerOrders(targetGroup.orders.map((o) => o.orderId), cleanReason);
       setCancelGroupKey(null);
       triggerHaptic('warning');
       showToast('Order Cancelled', 'info');
