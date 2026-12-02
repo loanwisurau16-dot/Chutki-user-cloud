@@ -1152,6 +1152,10 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
     if(method!=="UPI"&&utr) return response({success:false,message:"UTR is only accepted for UPI orders."},400);
 
     const checkoutId=crypto.randomUUID(), now=new Date().toISOString();
+    const deliveryOtp=String(crypto.getRandomValues(new Uint32Array(1))[0]%9000+1000);
+    const otpHashBuffer=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryOtp));
+    const deliveryOtpHash=Array.from(new Uint8Array(otpHashBuffer)).map(b=>b.toString(16).padStart(2,"0")).join("");
+    const deliveryOtpExpiresAt=new Date(Date.now()+24*60*60*1000).toISOString();
     const payStatus=method==="WALLET"?"paid":method==="UPI"?"pending_verification":"pending";
     const storeMarks=storeIds.map(()=>"?").join(",");
     const productGuard=priced.map(()=>"(id=? AND store_id=? AND stock>=?)").join(" OR ");
@@ -1167,8 +1171,8 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
     const statements=[env.DB.prepare(guardSql).bind(...guardParams)];
     for(const storeId of storeIds){
       const orderId=crypto.randomUUID(), subtotal=subtotals.get(storeId)||0;
-      statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,created_at,updated_at,transaction_id,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot) SELECT ?,?,?, 'pending', ?,0,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(
-        orderId,authResult.user.id,storeId,subtotal,subtotal,payStatus,method.toLowerCase(),lat,lng,now,now,method==="UPI"?utr:"",checkoutId,checkoutId,address,phone,slot,checkoutId,authResult.user.id
+      statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,created_at,updated_at,transaction_id,delivery_otp_hash,delivery_otp_expires_at,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot) SELECT ?,?,?, 'pending', ?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(
+        orderId,authResult.user.id,storeId,subtotal,subtotal,payStatus,method.toLowerCase(),lat,lng,now,now,method==="UPI"?utr:"",deliveryOtpHash,deliveryOtpExpiresAt,checkoutId,checkoutId,address,phone,slot,checkoutId,authResult.user.id
       ));
       for(const item of priced.filter(x=>x.store_id===storeId)){
         statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND checkout_request_id=?)").bind(crypto.randomUUID(),orderId,item.product_id,item.name,item.quantity,item.unit_price_paise,orderId,checkoutId));
@@ -1193,7 +1197,7 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
       return response({success:false,message:"Store availability or product stock changed. Refresh and retry."},409);
     }
     const created=await env.DB.prepare("SELECT o.id,o.store_id,s.name AS store_name,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.transaction_id,o.created_at FROM orders o LEFT JOIN stores s ON s.id=o.store_id WHERE o.checkout_request_id=? ORDER BY o.created_at,o.store_id").bind(checkoutId).all();
-    return response({success:true,message:"Order placed successfully.",checkout_id:checkoutId,batch_group_id:checkoutId,total_paise:totalPaise,payment_method:method.toLowerCase(),payment_status:payStatus,pricing:{subtotal_paise:totalPaise,delivery_fee_paise:0,discount_paise:0},orders:created.results||[],note:method==="UPI"?"UPI is pending manual Admin verification.":method==="WALLET"?"Wallet debit completed atomically.":"Cash on delivery selected."},201);
+    return response({success:true,message:"Order placed successfully.",checkout_id:checkoutId,batch_group_id:checkoutId,delivery_otp:deliveryOtp,delivery_otp_expires_at:deliveryOtpExpiresAt,total_paise:totalPaise,payment_method:method.toLowerCase(),payment_status:payStatus,pricing:{subtotal_paise:totalPaise,delivery_fee_paise:0,discount_paise:0},orders:created.results||[],note:method==="UPI"?"UPI is pending manual Admin verification.":method==="WALLET"?"Wallet debit completed atomically.":"Cash on delivery selected."},201);
   } catch(error) {
     const msg=String(error?.message||"");
     if(msg.toLowerCase().includes("unique")) return response({success:false,message:"This checkout or UPI transaction was already submitted. Refresh order history."},409);
