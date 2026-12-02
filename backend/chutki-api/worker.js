@@ -3157,7 +3157,7 @@ if (
           env.DB.prepare("SELECT sp.id,sp.store_id,s.name AS store_name,sp.amount_paise,sp.status,sp.payment_reference,sp.payment_mode,sp.admin_note,sp.created_at,sp.paid_at FROM store_payouts sp LEFT JOIN stores s ON s.id=sp.store_id ORDER BY sp.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT pr.id,pr.rider_id,u.name AS rider_name,u.phone AS rider_phone,pr.amount_paise,pr.upi_id_snapshot,pr.status,pr.rider_note,pr.admin_note,pr.payment_reference,pr.created_at,pr.paid_at FROM rider_payout_requests pr LEFT JOIN users u ON u.id=pr.rider_id ORDER BY pr.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT wr.id,wr.customer_id,u.name AS customer_name,u.phone AS customer_phone,wr.type,wr.amount_paise,wr.utr,wr.payout_upi_id,wr.status,wr.admin_note,wr.created_at FROM wallet_requests wr LEFT JOIN users u ON u.id=wr.customer_id ORDER BY wr.created_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT f.id,f.rider_id AS user_id,f.name,f.phone,f.subject,f.message,f.status,f.admin_reply,f.created_at FROM rider_feedback f ORDER BY f.created_at DESC LIMIT 500").all()
+          env.DB.prepare("SELECT f.id,f.rider_id AS user_id,'RIDER' AS role,f.name,f.phone,f.subject,f.message,f.status,f.admin_reply,f.created_at FROM rider_feedback f UNION ALL SELECT cf.id,cf.customer_id AS user_id,'CUSTOMER' AS role,u.name,u.phone,cf.subject,cf.message,cf.status,cf.admin_reply,cf.created_at FROM customer_feedback cf LEFT JOIN users u ON u.id=cf.customer_id ORDER BY created_at DESC LIMIT 500").all()
         ]);
         return response({
           success:true,
