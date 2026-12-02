@@ -3566,7 +3566,7 @@ if (
         const now=new Date().toISOString(),stmts=[];
         for(const row of rows.results||[]) {
           stmts.push(env.DB.prepare("UPDATE orders SET status='cancelled',cancelled_by='CUSTOMER',cancel_reason=?,updated_at=? WHERE id=? AND customer_id=? AND status IN ('placed','confirmed') AND cancellation_locked=0").bind(reason,now,row.id,authResult.user.id));
-          stmts.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(),row.id,authResult.user.id,row.status,"cancelled",reason,now));
+          stmts.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,?,?,?,?,?,? WHERE changes()=1").bind(crypto.randomUUID(),row.id,authResult.user.id,row.status,"cancelled",reason,now));
         }
         const results=await env.DB.batch(stmts);
         for(let n=0;n<results.length;n+=2) if(Number(results[n]?.meta?.changes||0)!==1) return response({success:false,message:"Order status changed during cancellation. Refresh and retry."},409);
