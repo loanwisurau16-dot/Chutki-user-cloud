@@ -1,7 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ref, update } from 'firebase/database';
-import { getToken, onMessage } from 'firebase/messaging';
-import { db, getFirebaseMessagingSafe } from '../firebase';
 import type { AppNotification, TabKey } from '../types/bazar';
 import { prune30DayExpiredNotifications } from '../utils/dataRetention';
 
@@ -46,7 +43,6 @@ export function usePushNotifications(
       return false;
     }
   });
-  const [fcmToken, setFcmToken] = useState<string>('');
   const [activeBanner, setActiveBanner] = useState<AppNotification | null>(null);
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -204,34 +200,6 @@ export function usePushNotifications(
     }
   }, []);
 
-  const syncFcmToken = useCallback(async () => {
-    if (!userUid) return;
-    try {
-      const messaging = await getFirebaseMessagingSafe();
-      if (!messaging || !('serviceWorker' in navigator)) return;
-      const reg = await navigator.serviceWorker.ready;
-      const vapidKey = import.meta.env.VITE_FIREBASE_VAPID_KEY;
-      const token = vapidKey
-        ? await getToken(messaging, { vapidKey, serviceWorkerRegistration: reg })
-        : await getToken(messaging, { serviceWorkerRegistration: reg }).catch(() => '');
-      if (token) {
-        setFcmToken(token);
-        await update(ref(db, `customers/${userUid}`), {
-          fcmToken: token,
-          pushEnabled: true,
-        });
-      } else {
-        await update(ref(db, `customers/${userUid}`), {
-          pushEnabled: true,
-        });
-      }
-    } catch {
-      if (userUid) {
-        void update(ref(db, `customers/${userUid}`), { pushEnabled: true }).catch(() => {});
-      }
-    }
-  }, [userUid]);
-
   const enablePushNotifications = useCallback(async (): Promise<{
     granted: boolean;
     message: string;
@@ -247,7 +215,7 @@ export function usePushNotifications(
           const welcomeNotif: AppNotification = {
             id: `welcome_${Date.now()}`,
             title: '🔔 Chutki Alerts Active!',
-            body: 'Aapko live order status, rider delivery PIN aur offers ke alerts milenge.',
+            body: 'Device notifications are enabled for alerts while Chutki is active. Background order push is not connected yet.',
             tag: 'gb-welcome-push',
             type: 'SYSTEM',
             targetTab: 'home',
@@ -255,7 +223,7 @@ export function usePushNotifications(
             read: false,
           };
           pushNotification(welcomeNotif, true);
-          return { granted: true, message: '🔔 Push notifications enabled!' };
+          return { granted: true, message: 'Device notifications enabled. Background order push is not connected yet.' };
         }
         return { granted: false, message: 'Notification permission denied in phone settings.' };
       } catch (err) {
@@ -277,11 +245,10 @@ export function usePushNotifications(
       setPermission(result);
       if (result === 'granted') {
         dismissPrompt();
-        await syncFcmToken();
         const welcomeNotif: AppNotification = {
           id: `welcome_${Date.now()}`,
           title: '🔔 Chutki Alerts Active!',
-          body: 'You will now receive live order updates, rider arrival PIN & deal alerts.',
+          body: 'Browser notifications are enabled for alerts while Chutki is active. Background order push is not connected yet.',
           tag: 'gb-welcome-push',
           type: 'SYSTEM',
           targetTab: 'home',
@@ -291,7 +258,7 @@ export function usePushNotifications(
         pushNotification(welcomeNotif, true);
         return {
           granted: true,
-          message: '🔔 Push notifications enabled! Check your notification tray.',
+          message: 'Browser notifications enabled for active app alerts. Background push is not connected yet.',
         };
       }
       return {
@@ -307,7 +274,7 @@ export function usePushNotifications(
         message: err instanceof Error ? err.message : 'Unable to enable notifications.',
       };
     }
-  }, [dismissPrompt, pushNotification, syncFcmToken]);
+  }, [dismissPrompt, pushNotification]);
 
   const sendTestPush = useCallback(async () => {
     if (permission !== 'granted') {
@@ -324,12 +291,11 @@ export function usePushNotifications(
       read: false,
     };
     pushNotification(testNotif, true);
-    return { granted: true, message: '🔔 Test notification sent!' };
+    return { granted: true, message: 'Local test notification displayed. Remote push is not configured yet.' };
   }, [enablePushNotifications, permission, pushNotification]);
 
   return {
     permission,
-    fcmToken,
     notifications,
     unreadCount: notifications.filter((n) => !n.read).length,
     activeBanner,

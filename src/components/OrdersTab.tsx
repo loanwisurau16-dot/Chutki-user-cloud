@@ -44,6 +44,7 @@ interface OrdersTabProps {
   onOpenRefundOrder: (order: OrderRecord) => void;
   onOpenCancelOrder: (groupKey: string) => void;
   onReorderOrder: (order: OrderRecord) => void;
+  onRateRider: (orderId: string, rating: number, comment: string) => Promise<void>;
   onCallRider?: (group: GroupedOrder) => void;
   onMessageRider?: (group: GroupedOrder) => void;
 }
@@ -66,6 +67,7 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   onOpenRefundOrder,
   onOpenCancelOrder,
   onReorderOrder,
+  onRateRider,
   onCallRider,
   onMessageRider,
 }) => {
@@ -73,6 +75,11 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   const [pastSearchQuery, setPastSearchQuery] = useState<string>('');
   const [openReceiptId, setOpenReceiptId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [ratingOrderId, setRatingOrderId] = useState<string | null>(null);
+  const [selectedRating, setSelectedRating] = useState(5);
+  const [ratingComment, setRatingComment] = useState('');
+  const [ratingBusy, setRatingBusy] = useState(false);
+  const [ratedOrderIds, setRatedOrderIds] = useState<Record<string, boolean>>({});
 
   const safeGroupedOrders = (groupedOrders || []).filter((g) => g && g.groupKey);
   const activeGroups = getActiveOrderGroups(safeGroupedOrders);
@@ -577,6 +584,26 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                     <div className="past-order-items">
                       {rawItems.map((item) => item ? `${item.name} × ${item.qty}` : '').filter(Boolean).join(', ')}
                     </div>
+                    {isDelivered && (
+                      <div style={{ marginTop: '8px' }}>
+                        {ratedOrderIds[order.orderId] ? (
+                          <span style={{ color: 'var(--brand-green)', fontWeight: 700, fontSize: '0.8rem' }}>✓ Rider rating submitted</span>
+                        ) : (
+                          <>
+                            <button type="button" className="btn btn-outline btn-sm" onClick={() => { setRatingOrderId((prev) => prev === order.orderId ? null : order.orderId); setSelectedRating(5); setRatingComment(''); }}>★ Rate delivery</button>
+                            {ratingOrderId === order.orderId && (
+                              <div style={{ marginTop: '8px', padding: '10px', border: '1px solid var(--border)', borderRadius: '10px' }}>
+                                <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
+                                  {[1,2,3,4,5].map((n) => <button key={n} type="button" aria-label={`Rate ${n} stars`} onClick={() => setSelectedRating(n)} style={{ border: 0, background: 'transparent', color: n <= selectedRating ? '#f59e0b' : '#94a3b8', fontSize: '1.35rem' }}>★</button>)}
+                                </div>
+                                <textarea value={ratingComment} maxLength={1000} onChange={(e) => setRatingComment(e.target.value)} placeholder="Optional feedback about delivery" rows={2} style={{ width: '100%', borderRadius: '8px', padding: '8px' }} />
+                                <button type="button" className="btn btn-primary btn-sm" disabled={ratingBusy} onClick={async () => { setRatingBusy(true); try { await onRateRider(order.orderId, selectedRating, ratingComment); setRatedOrderIds((prev) => ({ ...prev, [order.orderId]: true })); setRatingOrderId(null); } finally { setRatingBusy(false); } }}>{ratingBusy ? 'Submitting…' : 'Submit rating'}</button>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
                     <div className="past-order-meta">
                       <span className="past-order-meta-text">
                         #{order.orderId.slice(-6)} • ₹{Number(order.totalAmount || 0).toFixed(0)}

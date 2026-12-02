@@ -5,6 +5,10 @@ on:
     branches:
       - main
       - master
+      - customer-worker-api-migration
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
@@ -61,12 +65,12 @@ jobs:
         run: |
           npm run build
 
-      - name: Fresh Setup with com.gossaigaon.bazar
+      - name: Fresh Setup with com.chutki.user
         run: |
           rm -rf android capacitor.config.ts
           cat << 'EOF' > capacitor.config.json
           {
-            "appId": "com.gossaigaon.bazar",
+            "appId": "com.chutki.user",
             "appName": "Chutki",
             "webDir": "dist",
             "plugins": {
@@ -177,13 +181,6 @@ jobs:
             sed -i 's|</resources>|    <string name="server_client_id">396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com</string>\n</resources>|' android/app/src/main/res/values/strings.xml
           fi
 
-      - name: Copy Firebase google-services.json
-        run: |
-          if [ -f "public/assets/aistudio/google-services_5c61c5de.json" ]; then
-            cp public/assets/aistudio/google-services_5c61c5de.json android/app/google-services.json
-            echo "google-services.json copied."
-          fi
-
       - name: Grant Execute Permission to Gradle
         run: |
           chmod +x android/gradlew
@@ -203,6 +200,6 @@ jobs:
       - name: Upload APK as Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gossaigaon-bazar-debug
+          name: chutki-user-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
