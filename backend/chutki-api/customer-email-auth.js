@@ -97,11 +97,10 @@ export async function handleCustomerEmailAuth(request, env) {
   if (request.method === "POST" && url.pathname === "/api/auth/customer/resend-verification") {
     try {
       const body = await request.json().catch(() => ({}));
-      const bearerUser = await getCustomerFromBearer(request, env);
       const email = String(body.email || "").trim().toLowerCase();
-      const user = bearerUser || (email ? await env.DB.prepare(
+      const user = email ? await env.DB.prepare(
         "SELECT id,name,email FROM users WHERE lower(email)=? AND role='customer' AND status='active' AND email_verification_required=1 LIMIT 1"
-      ).bind(email).first() : null);
+      ).bind(email).first() : null;
       if (user) {
         const result = await issueToken(env, user, "VERIFY_EMAIL");
         if (result.limited) return json({ success: true, message: "If verification is pending, a new email will be sent shortly." });
@@ -119,7 +118,7 @@ export async function handleCustomerEmailAuth(request, env) {
       if (token.length < 32 || token.length > 200) return json({ success: false, message: "Invalid or expired verification link." }, 400);
       const hash = await digest(token);
       const row = await env.DB.prepare(
-        "SELECT t.id,t.user_id FROM customer_auth_tokens t INNER JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.purpose='VERIFY_EMAIL' AND t.used_at IS NULL AND t.expires_at>CURRENT_TIMESTAMP AND u.role='customer' AND u.status='active' LIMIT 1"
+        "SELECT t.id,t.user_id FROM customer_auth_tokens t INNER JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.purpose='VERIFY_EMAIL' AND t.used_at IS NULL AND datetime(t.expires_at)>CURRENT_TIMESTAMP AND u.role='customer' AND u.status='active' LIMIT 1"
       ).bind(hash).first();
       if (!row) return json({ success: false, message: "Invalid or expired verification link." }, 400);
       await env.DB.batch([
@@ -137,7 +136,9 @@ export async function handleCustomerEmailAuth(request, env) {
       const body = await request.json();
       const email = String(body.email || "").trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return json({ success: false, message: "Enter a valid email address." }, 400);
-      const user = await env.DB.prepare("SELECT id,name,email FROM users WHERE lower(email)=? AND role='customer' AND status='active' LIMIT 1").bind(email).first();
+      const matching = await env.DB.prepare("SELECT id,name,email,role FROM users WHERE lower(email)=? AND status='active' LIMIT 1").bind(email).first();
+      if (matching?.role === "rider") return null; // Preserve the existing Rider-to-Admin support workflow.
+      const user = matching?.role === "customer" ? matching : null;
       if (user) {
         const result = await issueToken(env, user, "RESET_PASSWORD");
         if (result.limited) return json({ success: true, message: "If a customer account exists, a reset link will be sent." });
@@ -158,7 +159,7 @@ export async function handleCustomerEmailAuth(request, env) {
       }
       const hash = await digest(token);
       const row = await env.DB.prepare(
-        "SELECT t.id,t.user_id FROM customer_auth_tokens t INNER JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.purpose='RESET_PASSWORD' AND t.used_at IS NULL AND t.expires_at>CURRENT_TIMESTAMP AND u.role='customer' AND u.status='active' LIMIT 1"
+        "SELECT t.id,t.user_id FROM customer_auth_tokens t INNER JOIN users u ON u.id=t.user_id WHERE t.token_hash=? AND t.purpose='RESET_PASSWORD' AND t.used_at IS NULL AND datetime(t.expires_at)>CURRENT_TIMESTAMP AND u.role='customer' AND u.status='active' LIMIT 1"
       ).bind(hash).first();
       if (!row) return json({ success: false, message: "Invalid or expired password reset link." }, 400);
       const salt = crypto.getRandomValues(new Uint8Array(16));
