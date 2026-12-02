@@ -3576,6 +3576,23 @@ if (
       }
     }
 
+
+    // CUSTOMER: ONLY RIDERS ASSIGNED TO THIS CUSTOMER'S ACTIVE ORDERS.
+    if (url.pathname === "/api/customer/assigned-riders" && request.method === "GET") {
+      const authResult=await getAuthUser(request,env);
+      if(authResult.error) return authResult.error;
+      const roleError=checkRole(authResult.user,["customer"]);
+      if(roleError) return roleError;
+      try {
+        const rows=await env.DB.prepare("SELECT DISTINCT u.id,u.name,u.phone,r.vehicle_type,r.rating_avg,r.rating_count,r.online,r.approved,r.suspended FROM orders o INNER JOIN users u ON u.id=o.rider_id INNER JOIN rider_profiles r ON r.rider_id=u.id WHERE o.customer_id=? AND o.rider_id IS NOT NULL AND lower(o.status) NOT IN ('delivered','cancelled') LIMIT 50").bind(authResult.user.id).all();
+        const riders={};
+        for(const r of rows.results||[]) riders[r.id]={name:r.name||"Delivery Partner",phone:r.phone||"",vehicle:r.vehicle_type||"",ratingAvg:Number(r.rating_avg||0),ratingCount:Number(r.rating_count||0),online:Number(r.online)===1,approved:Number(r.approved)===1,suspended:Number(r.suspended)===1};
+        return response({success:true,riders});
+      } catch(error) {
+        return response({success:false,message:"Could not load assigned riders"},500);
+      }
+    }
+
     // CUSTOMER: SAVED STORES (D1 only; customer can mutate only own rows).
     if (url.pathname === "/api/customer/saved-stores" && ["GET","POST","DELETE"].includes(request.method)) {
       const authResult=await getAuthUser(request,env);
