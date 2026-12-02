@@ -1701,7 +1701,7 @@ export default function App() {
     if (isPlacingOrder || !activeUid) return;
     if (maintenanceMode) {
       triggerHaptic('error');
-      showToast(\`🚧 \${maintenanceMessage}\`, 'danger');
+      showToast(`🚧 ${maintenanceMessage}`, 'danger');
       return;
     }
     if (!cartItems.length) {
@@ -1750,7 +1750,7 @@ export default function App() {
     for (const [storeId, batch] of Object.entries(batches)) {
       const store = stores[storeId];
       if (!store || store.approved !== true || store.suspended === true || store.isOpen === false) {
-        showToast(\`"\${store?.name || 'Store'}" is not currently open.\`, 'danger');
+        showToast(`"${store?.name || 'Store'}" is not currently open.`, 'danger');
         return;
       }
       for (const item of batch.items) {
@@ -1759,7 +1759,7 @@ export default function App() {
         if (!product || product.available === false || product.adminApproved !== true ||
             (enforceStockLimits && stock?.isOutOfStock) ||
             (enforceStockLimits && stock?.count !== null && stock?.count !== undefined && item.qty > stock.count)) {
-          showToast(\`"\${item.name}" is no longer available in the requested quantity.\`, 'danger');
+          showToast(`"${item.name}" is no longer available in the requested quantity.`, 'danger');
           return;
         }
       }
@@ -1786,7 +1786,7 @@ export default function App() {
     const expectedPaise = Math.round(expectedTotal * 100);
 
     if (minOrderAmount > 0 && subtotal < minOrderAmount) {
-      showToast(\`Minimum order ₹\${minOrderAmount} hai!\`, 'danger');
+      showToast(`Minimum order ₹${minOrderAmount} hai!`, 'danger');
       return;
     }
     const disabled =
@@ -1794,11 +1794,11 @@ export default function App() {
       (payload.paymentMode === 'UPI' && !allowUpi) ||
       (payload.paymentMode === 'WALLET' && !allowWalletPayment);
     if (disabled) {
-      showToast(\`\${payload.paymentMode} payment is disabled by Admin.\`, 'danger');
+      showToast(`${payload.paymentMode} payment is disabled by Admin.`, 'danger');
       return;
     }
     if (payload.paymentMode === 'WALLET' && Number(customerProfile?.walletBalance || 0) < expectedTotal) {
-      showToast(\`Insufficient Wallet balance (Need ₹\${expectedTotal.toFixed(2)}).\`, 'danger');
+      showToast(`Insufficient Wallet balance (Need ₹${expectedTotal.toFixed(2)}).`, 'danger');
       return;
     }
     const fraud = evaluateOrderFraudShield({
@@ -1907,18 +1907,18 @@ export default function App() {
       const orderCount = result.orders?.length || Object.keys(batches).length;
       showToast(
         result.payment_status === 'pending_verification'
-          ? \`Order created for ₹\${(Number(result.total_paise || expectedPaise) / 100).toFixed(2)}. UPI payment is pending Admin verification.\`
-          : \`Order placed successfully for ₹\${(Number(result.total_paise || expectedPaise) / 100).toFixed(2)} (\${orderCount} store order\${orderCount === 1 ? '' : 's'}).\`,
+          ? `Order created for ₹${(Number(result.total_paise || expectedPaise) / 100).toFixed(2)}. UPI payment is pending Admin verification.`
+          : `Order placed successfully for ₹${(Number(result.total_paise || expectedPaise) / 100).toFixed(2)} (${orderCount} store order${orderCount === 1 ? '' : 's'}).`,
         'success'
       );
       if (payload.screenshotData && payload.paymentMode === 'UPI') {
         showToast('Payment screenshot is not uploaded yet; Admin will verify using your UTR.', 'info');
       }
       pushNotification({
-        id: \`placed_\${result.checkout_id}\`,
+        id: `placed_${result.checkout_id}`,
         title: '🛍️ Chutki order placed',
-        body: \`\${orderCount} store order\${orderCount === 1 ? '' : 's'} created. Payment: \${String(result.payment_status || '').toUpperCase()}.\`,
-        tag: \`chutki-order-\${result.checkout_id}\`,
+        body: `${orderCount} store order${orderCount === 1 ? '' : 's'} created. Payment: ${String(result.payment_status || '').toUpperCase()}.`,
+        tag: `chutki-order-${result.checkout_id}`,
         type: 'ORDER',
         targetTab: 'orders',
         createdAt: Date.now(),
