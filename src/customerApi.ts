@@ -159,6 +159,7 @@ export interface CustomerCheckoutResult {
   delivery_otp: string;
   delivery_otp_expires_at: string;
   total_paise: number;
+  cashback_paise: number;
   payment_method: string;
   payment_status: string;
   orders: Array<Record<string, unknown>>;
@@ -175,6 +176,8 @@ export async function createCustomerOrder(input: {
   delivery_longitude?: number | null;
   location_link?: string;
   delivery_slot: string;
+  rider_tip: number;
+  coupon_code: string;
   utr?: string;
   items: Array<{ store_id: string; product_id: string; quantity: number }>;
 }): Promise<CustomerCheckoutResult> {
