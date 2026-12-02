@@ -1117,7 +1117,7 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
       const value=new DataView(signature).getUint32(0,false);
       return String(value%9000+1000);
     };
-    const prior=await env.DB.prepare("SELECT id,total_paise,payment_method FROM customer_checkout_requests WHERE customer_id=? AND idempotency_key=? LIMIT 1").bind(authResult.user.id,key).first();
+    const prior=await env.DB.prepare("SELECT id,total_paise,payment_method,cashback_paise FROM customer_checkout_requests WHERE customer_id=? AND idempotency_key=? LIMIT 1").bind(authResult.user.id,key).first();
     if(prior){
       const deliveryOtp=await deriveDeliveryOtp(prior.id);
       const expiryRow=await env.DB.prepare("SELECT delivery_otp_expires_at FROM orders WHERE checkout_request_id=? LIMIT 1").bind(prior.id).first();
@@ -1130,7 +1130,7 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
         expiry=renewed;
       }
       const orders=await env.DB.prepare("SELECT o.id,o.store_id,s.name AS store_name,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at FROM orders o LEFT JOIN stores s ON s.id=o.store_id WHERE o.checkout_request_id=? ORDER BY o.created_at,o.store_id").bind(prior.id).all();
-      return response({success:true,idempotent:true,checkout_id:prior.id,delivery_otp:deliveryOtp,delivery_otp_expires_at:expiry,total_paise:prior.total_paise,payment_method:prior.payment_method,orders:orders.results||[]});
+      return response({success:true,idempotent:true,checkout_id:prior.id,delivery_otp:deliveryOtp,delivery_otp_expires_at:expiry,total_paise:prior.total_paise,payment_method:prior.payment_method,cashback_paise:Number(prior.cashback_paise||0),orders:orders.results||[]});
     }
 
     const map=new Map();
@@ -1157,11 +1157,37 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
       if(!Number.isSafeInteger(line)||line<0) return response({success:false,message:"Invalid product price."},409);
       priced.push({...item,name:p.name,unit_price_paise:Number(p.price_paise),line_total_paise:line});
     }
-    const subtotals=new Map(); let totalPaise=0;
-    for(const item of priced){subtotals.set(item.store_id,(subtotals.get(item.store_id)||0)+item.line_total_paise);totalPaise+=item.line_total_paise;}
+    const subtotals=new Map(); let subtotalPaise=0;
+    for(const item of priced){subtotals.set(item.store_id,(subtotals.get(item.store_id)||0)+item.line_total_paise);subtotalPaise+=item.line_total_paise;}
+    if(!Number.isSafeInteger(subtotalPaise)||subtotalPaise<1) return response({success:false,message:"Order subtotal is invalid."},400);
+
+    const settingsRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first();
+    let publicSettings={};
+    try{publicSettings=settingsRow?.value_json?JSON.parse(settingsRow.value_json):{};}catch{publicSettings={};}
+    const cfg=publicSettings&&typeof publicSettings==="object"&&!Array.isArray(publicSettings)?publicSettings:{};
+    const numberSetting=(name,fallback)=>Number.isFinite(Number(cfg[name]))?Number(cfg[name]):fallback;
+    const enabled=(name,fallback=true)=>cfg[name]===undefined?fallback:cfg[name]===true;
+    const allowCod=enabled("allowCod",true), allowUpi=enabled("allowUpi",true), allowWallet=enabled("allowWalletPayment",true);
+    if(method==="COD"&&!allowCod) return response({success:false,message:"Cash on Delivery is disabled by Admin."},403);
+    if(method==="UPI"&&!allowUpi) return response({success:false,message:"UPI payment is disabled by Admin."},403);
+    if(method==="WALLET"&&!allowWallet) return response({success:false,message:"Wallet payment is disabled by Admin."},403);
+    const minOrderPaise=Math.max(0,Math.round(numberSetting("minOrderAmount",0)*100));
+    if(subtotalPaise<minOrderPaise) return response({success:false,message:"Minimum order amount is ₹"+numberSetting("minOrderAmount",0)},409);
+    const deliveryChargePaise=Math.max(0,Math.round(numberSetting("deliveryCharge",25)*100));
+    const freeDeliveryAbovePaise=Math.max(0,Math.round(numberSetting("freeDeliveryAbove",299)*100));
+    const actualDeliveryFee=freeDeliveryAbovePaise>0&&subtotalPaise>=freeDeliveryAbovePaise?0:deliveryChargePaise;
+    const handlingFeePaise=Math.max(0,Math.round(numberSetting("handlingFee",0)*100));
+    const requestedTip=Math.max(0,Math.round(Number(body.rider_tip||0)*100));
+    const riderTipPaise=enabled("allowRiderTip",true)?Math.min(50000,requestedTip):0;
+    const couponCode=String(body.coupon_code||"").trim().toUpperCase();
+    const activeCoupon=String(cfg.activeCouponCode||"GOSSAIGAON20").trim().toUpperCase();
+    const couponMinPaise=Math.max(0,Math.round(numberSetting("couponMinOrder",100)*100));
+    const couponValuePaise=Math.max(0,Math.round(numberSetting("activeCouponDiscount",20)*100));
+    const couponDiscountPaise=enabled("allowCoupons",true)&&couponCode&&couponCode===activeCoupon&&subtotalPaise>=couponMinPaise?Math.min(couponValuePaise,subtotalPaise):0;
+    const totalPaise=subtotalPaise+actualDeliveryFee+handlingFeePaise+riderTipPaise-couponDiscountPaise;
     if(!Number.isSafeInteger(totalPaise)||totalPaise<1) return response({success:false,message:"Order total is invalid."},400);
-    // Admin delivery-fee/discount/tip/cashback settings are not yet in D1. Never silently charge a different amount.
-    if(expected!==totalPaise) return response({success:false,code:"CHECKOUT_PRICE_MISMATCH",message:"Cloudflare checkout pricing does not match the cart. Your order was NOT placed. Delivery fee and discount settings must be synced by Admin first.",server_total_paise:totalPaise},409);
+    if(expected!==totalPaise) return response({success:false,code:"CHECKOUT_PRICE_MISMATCH",message:"Checkout total changed. Review the updated delivery fee, coupon and tip before placing the order.",server_total_paise:totalPaise,pricing:{subtotal_paise:subtotalPaise,delivery_fee_paise:actualDeliveryFee,handling_fee_paise:handlingFeePaise,rider_tip_paise:riderTipPaise,discount_paise:couponDiscountPaise}},409);
+    const cashbackPaise=method==="WALLET"&&enabled("allowCashback",true)?Math.max(0,Math.round((subtotalPaise-couponDiscountPaise)*numberSetting("cashbackPercent",5)/100)):0;
 
     const utr=String(body.utr||"").replace(/\s/g,"").slice(0,40);
     if(method==="UPI"&&!/^[0-9]{12}$/.test(utr)) return response({success:false,message:"Enter a valid 12-digit UPI UTR."},400);
@@ -1185,10 +1211,17 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
       (method==="UPI"?" AND NOT EXISTS(SELECT 1 FROM orders WHERE transaction_id=? AND payment_method='upi')":"");
 
     const statements=[env.DB.prepare(guardSql).bind(...guardParams)];
+    let firstStore=true, remainingCoupon=couponDiscountPaise;
     for(const storeId of storeIds){
       const orderId=crypto.randomUUID(), subtotal=subtotals.get(storeId)||0;
-      statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,created_at,updated_at,transaction_id,delivery_otp_hash,delivery_otp_expires_at,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot) SELECT ?,?,?, 'pending', ?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(
-        orderId,authResult.user.id,storeId,subtotal,subtotal,payStatus,method.toLowerCase(),lat,lng,now,now,method==="UPI"?utr:"",deliveryOtpHash,deliveryOtpExpiresAt,checkoutId,checkoutId,address,phone,slot,checkoutId,authResult.user.id
+      const isFirst=firstStore; firstStore=false;
+      const storeCoupon=Math.min(remainingCoupon,subtotal); remainingCoupon-=storeCoupon;
+      const storeDelivery=isFirst?actualDeliveryFee:0;
+      const storeHandling=isFirst?handlingFeePaise:0;
+      const storeTip=isFirst?riderTipPaise:0;
+      const storeTotal=subtotal+storeDelivery+storeHandling+storeTip-storeCoupon;
+      statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,created_at,updated_at,transaction_id,delivery_otp_hash,delivery_otp_expires_at,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot,discount_paise,handling_fee_paise,rider_tip_paise,coupon_code) SELECT ?,?,?, 'pending', ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(
+        orderId,authResult.user.id,storeId,subtotal,storeDelivery,storeTotal,payStatus,method.toLowerCase(),lat,lng,now,now,method==="UPI"?utr:"",deliveryOtpHash,deliveryOtpExpiresAt,checkoutId,checkoutId,address,phone,slot,storeCoupon,storeHandling,storeTip,storeCoupon?couponCode:"",checkoutId,authResult.user.id
       ));
       for(const item of priced.filter(x=>x.store_id===storeId)){
         statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND checkout_request_id=?)").bind(crypto.randomUUID(),orderId,item.product_id,item.name,item.quantity,item.unit_price_paise,orderId,checkoutId));
@@ -1199,6 +1232,10 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
     if(method==="WALLET"){
       statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=? AND EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(totalPaise,now,authResult.user.id,totalPaise,checkoutId,authResult.user.id));
       statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'DEBIT',?,'Paid for Chutki multi-store order','ORDER',?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(crypto.randomUUID(),authResult.user.id,totalPaise,checkoutId,authResult.user.id,now,checkoutId,authResult.user.id));
+      if(cashbackPaise>0){
+        statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(cashbackPaise,now,authResult.user.id,checkoutId,authResult.user.id));
+        statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Chutki order cashback','ORDER_CASHBACK',?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(crypto.randomUUID(),authResult.user.id,cashbackPaise,checkoutId,authResult.user.id,now,checkoutId,authResult.user.id));
+      }
     }
     statements.push(env.DB.prepare("UPDATE users SET phone=? WHERE id=? AND role='customer' AND EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(phone,authResult.user.id,checkoutId,authResult.user.id));
     statements.push(env.DB.prepare("INSERT INTO customer_profiles(customer_id,address,location_link,updated_at) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?) ON CONFLICT(customer_id) DO UPDATE SET address=excluded.address,location_link=excluded.location_link,updated_at=excluded.updated_at").bind(authResult.user.id,address,String(body.location_link||"").slice(0,500),now,checkoutId,authResult.user.id));
@@ -1213,7 +1250,7 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
       return response({success:false,message:"Store availability or product stock changed. Refresh and retry."},409);
     }
     const created=await env.DB.prepare("SELECT o.id,o.store_id,s.name AS store_name,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.transaction_id,o.created_at FROM orders o LEFT JOIN stores s ON s.id=o.store_id WHERE o.checkout_request_id=? ORDER BY o.created_at,o.store_id").bind(checkoutId).all();
-    return response({success:true,message:"Order placed successfully.",checkout_id:checkoutId,batch_group_id:checkoutId,delivery_otp:deliveryOtp,delivery_otp_expires_at:deliveryOtpExpiresAt,total_paise:totalPaise,payment_method:method.toLowerCase(),payment_status:payStatus,pricing:{subtotal_paise:totalPaise,delivery_fee_paise:0,discount_paise:0},orders:created.results||[],note:method==="UPI"?"UPI is pending manual Admin verification.":method==="WALLET"?"Wallet debit completed atomically.":"Cash on delivery selected."},201);
+    return response({success:true,message:"Order placed successfully.",checkout_id:checkoutId,batch_group_id:checkoutId,delivery_otp:deliveryOtp,delivery_otp_expires_at:deliveryOtpExpiresAt,total_paise:totalPaise,cashback_paise:cashbackPaise,payment_method:method.toLowerCase(),payment_status:payStatus,pricing:{subtotal_paise:subtotalPaise,delivery_fee_paise:actualDeliveryFee,handling_fee_paise:handlingFeePaise,rider_tip_paise:riderTipPaise,discount_paise:couponDiscountPaise},orders:created.results||[],note:method==="UPI"?"UPI is pending manual Admin verification. Cashback is credited only after payment verification.":method==="WALLET"?"Wallet debit and eligible cashback were committed atomically.":"Cash on delivery selected."},201);
   } catch(error) {
     const msg=String(error?.message||"");
     if(msg.toLowerCase().includes("unique")) return response({success:false,message:"This checkout or UPI transaction was already submitted. Refresh order history."},409);
