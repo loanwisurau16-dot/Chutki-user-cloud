@@ -828,7 +828,7 @@ export default function App() {
       ordersHydratedRef.current = false;
       unsubs.forEach((fn) => fn());
     };
-  }, [currentUser, needsEmailVerification, pushNotification]);
+  }, [currentUser, needsEmailVerification, pushNotification, showToast, stores]);
 
   const navStateRef = useRef({
     isInboxOpen,
