@@ -1878,6 +1878,7 @@ export default function App() {
             customerUid: activeUid,
             restaurantId: storeId,
             batchGroupId: String(raw.batch_group_id || raw.checkout_request_id || orderId),
+            deliveryOtp: String(result.delivery_otp || ''),
             deliveryUid: raw.rider_id ? String(raw.rider_id) : null,
             items,
             subtotalAmount: Number(raw.subtotal_paise || 0) / 100,
