@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from 'firebase/auth';
 import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
 import { db } from './firebase';
-import { addCustomerFavorite, createWalletRequest, customerLogout, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerSession, getCustomerWallet, removeCustomerFavorite, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
+import { addCustomerFavorite, createCustomerOrder, createWalletRequest, customerLogout, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerSession, getCustomerWallet, removeCustomerFavorite, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
   CartItem,
@@ -211,6 +211,7 @@ export default function App() {
   const toastCounter = useRef(0);
   const lastBackPressRef = useRef(0);
   const lastWithdrawAtRef = useRef(0);
+  const checkoutIdempotencyRef = useRef('');
   const actionRateHistoryRef = useRef<Record<string, number[]>>({});
   const pendingSharedCartTokenRef = useRef<string | null>(
     typeof window !== 'undefined'
@@ -1681,7 +1682,7 @@ export default function App() {
     }
   };
 
-  // Place Order
+  // Place Order — all money, stock and order writes are committed by Cloudflare D1.
   const handlePlaceOrder = async (payload: {
     address: string;
     phone: string;
@@ -1700,228 +1701,109 @@ export default function App() {
     if (isPlacingOrder || !activeUid) return;
     if (maintenanceMode) {
       triggerHaptic('error');
-      showToast(`🚧 ${maintenanceMessage}`, 'danger');
+      showToast(\`🚧 \${maintenanceMessage}\`, 'danger');
       return;
     }
-    if (cartItems.length === 0) {
-      triggerHaptic('error');
+    if (!cartItems.length) {
       setIsCheckoutOpen(false);
       showToast('Cart is empty!', 'danger');
       return;
     }
-
-    // Reconcile client cart against live catalog prices to block price tampering
-    const {
-      safeCart: verifiedCartItems,
-      tamperedCount,
-      removedCount,
-    } = reconcileCartWithCatalog(cartItems, stores, allMenus);
-    if (tamperedCount > 0 || removedCount > 0) {
-      triggerHaptic('error');
-      setCartItems(verifiedCartItems);
-      showToast(
-        '🛡️ Item availability or prices changed—your basket has been synced. Please review and place order again.',
-        'danger'
-      );
+    if (payload.paymentMode === 'CARD') {
+      showToast('Card gateway abhi connected nahi hai. COD, UPI ya Wallet choose karein.', 'danger');
       return;
     }
 
-    for (const item of verifiedCartItems) {
-      const st = stores[item.storeId];
-      if (!st || st.approved !== true || st.suspended === true || st.isOpen === false) {
-        triggerHaptic('error');
-        showToast(
-          `🔴 "${item.storeName}" abhi closed hai! Checkout se closed store ke items hatayein.`,
-          'danger'
-        );
-        return;
-      }
-      const menuProd = allMenus[item.storeId]?.[item.itemId];
-      if (!menuProd || menuProd.available === false || menuProd.adminApproved !== true) {
-        triggerHaptic('error');
-        showToast(`⚠️ "${item.name}" abhi available nahi hai.`, 'danger');
-        return;
-      }
-      const stockInfo = getProductStockInfo(menuProd);
-      if (enforceStockLimits && stockInfo.isOutOfStock) {
-        triggerHaptic('error');
-        showToast(`⚠️ "${item.name}" is Out of Stock! Remove it to continue.`, 'danger');
-        return;
-      }
-      if (enforceStockLimits && stockInfo.count !== null && item.qty > stockInfo.count) {
-        triggerHaptic('error');
-        showToast(
-          `⚠️ Only ${stockInfo.count} unit${stockInfo.count > 1 ? 's' : ''} of "${item.name}" available in stock.`,
-          'danger'
-        );
-        return;
-      }
-    }
-
-    const subtotalCheck = verifiedCartItems.reduce(
-      (acc, curr) => acc + curr.price * curr.qty,
-      0
-    );
-    if (minOrderAmount > 0 && subtotalCheck < minOrderAmount) {
-      triggerHaptic('error');
-      showToast(`Minimum order ₹${minOrderAmount} hai!`, 'danger');
+    const { safeCart, tamperedCount, removedCount } = reconcileCartWithCatalog(cartItems, stores, allMenus);
+    if (tamperedCount || removedCount) {
+      setCartItems(safeCart);
+      showToast('Product price/availability changed. Cart review karke dobara checkout karein.', 'danger');
       return;
     }
-
-    const paymentDisabled =
-      (payload.paymentMode === 'COD' && !allowCod) ||
-      (payload.paymentMode === 'UPI' && !allowUpi) ||
-      (payload.paymentMode === 'CARD' && !allowCardPayment) ||
-      (payload.paymentMode === 'WALLET' && !allowWalletPayment);
-    if (paymentDisabled) {
-      triggerHaptic('error');
-      showToast(
-        `${payload.paymentMode} payment is currently disabled by Admin. Please choose another method.`,
-        'danger'
-      );
-      return;
-    }
-
     const address = sanitizeInputBounded(payload.address, 220);
-    const phone = payload.phone.replace(/\D/g, '').slice(0, 10);
+    const phone = payload.phone.replace(/\D/g, '').slice(-10);
     const utr = payload.utr.replace(/\D/g, '').slice(0, 12);
-
     if (address.length < 6) {
-      triggerHaptic('error');
       showToast('Poora delivery address enter karein!', 'danger');
       return;
     }
     if (!isValidIndianMobile(phone)) {
-      triggerHaptic('error');
       showToast('Valid 10-digit mobile number enter karein!', 'danger');
       return;
     }
     if (payload.paymentMode === 'UPI') {
-      const knownUtrs = collectKnownUtrs(cachedOrders, localUsedUtrs);
-      const utrCheck = validateUpiUtr(utr, knownUtrs);
+      const utrCheck = validateUpiUtr(utr, collectKnownUtrs(cachedOrders, localUsedUtrs));
       if (!utrCheck.valid) {
-        triggerHaptic('error');
-        showToast(
-          utrCheck.reason || 'Enter a valid 12-digit UPI UTR number!',
-          'danger'
-        );
+        showToast(utrCheck.reason || 'Enter a valid 12-digit UPI UTR.', 'danger');
         return;
       }
-      if (payload.screenshotData) {
-        const shotCheck = validateScreenshotPayload(payload.screenshotData);
-        if (!shotCheck.valid) {
-          triggerHaptic('error');
-          showToast(shotCheck.reason || 'Invalid payment screenshot format.', 'danger');
+    }
+
+    const batches: Record<string, { subtotal: number; items: CartItem[] }> = {};
+    let subtotal = 0;
+    for (const item of safeCart) {
+      if (!batches[item.storeId]) batches[item.storeId] = { subtotal: 0, items: [] };
+      batches[item.storeId].items.push(item);
+      batches[item.storeId].subtotal += item.price * item.qty;
+      subtotal += item.price * item.qty;
+    }
+    for (const [storeId, batch] of Object.entries(batches)) {
+      const store = stores[storeId];
+      if (!store || store.approved !== true || store.suspended === true || store.isOpen === false) {
+        showToast(\`"\${store?.name || 'Store'}" is not currently open.\`, 'danger');
+        return;
+      }
+      for (const item of batch.items) {
+        const product = allMenus[storeId]?.[item.itemId];
+        const stock = product ? getProductStockInfo(product) : null;
+        if (!product || product.available === false || product.adminApproved !== true ||
+            (enforceStockLimits && stock?.isOutOfStock) ||
+            (enforceStockLimits && stock?.count !== null && stock?.count !== undefined && item.qty > stock.count)) {
+          showToast(\`"\${item.name}" is no longer available in the requested quantity.\`, 'danger');
           return;
         }
       }
     }
 
-    let cardLast4 = '';
-    if (payload.paymentMode === 'CARD') {
-      const cardCheck = validatePaymentCard({
-        holderName: payload.cardHolderName || '',
-        cardNumber: payload.cardNumber || '',
-        expiry: payload.cardExpiry || '',
-        cvv: payload.cardCvv || '',
-      });
-      if (!cardCheck.valid) {
-        triggerHaptic('error');
-        showToast(cardCheck.reason || 'Enter valid card details!', 'danger');
-        return;
-      }
-      cardLast4 = cardCheck.last4 || '';
+    let storeDiscount = 0;
+    for (const [storeId, batch] of Object.entries(batches)) {
+      const store = stores[storeId];
+      const pct = Number(store?.storeDiscountPercent || 0);
+      const min = Number(store?.storeDiscountMinOrder || 0);
+      if (pct > 0 && batch.subtotal >= min) storeDiscount += Math.round(batch.subtotal * pct / 100);
     }
-
-    // Group & calculate net payable using catalog-verified prices
-    const storeBatches: Record<
-      string,
-      { storeName: string; items: CartItem[]; subtotal: number }
-    > = {};
-    let totalItemsSubtotal = 0;
-    verifiedCartItems.forEach((item) => {
-      const sId = item.storeId || 'general';
-      if (!storeBatches[sId]) {
-        storeBatches[sId] = {
-          storeName: item.storeName || 'Store',
-          items: [],
-          subtotal: 0,
-        };
-      }
-      storeBatches[sId].items.push(item);
-      storeBatches[sId].subtotal += item.price * item.qty;
-      totalItemsSubtotal += item.price * item.qty;
-    });
-
-    let totalStoreDiscount = 0;
-    Object.entries(storeBatches).forEach(([sId, batch]) => {
-      const st = stores[sId];
-      if (!st) return;
-      const pct = Number(st.storeDiscountPercent || 0);
-      const minOrd = Number(st.storeDiscountMinOrder || 0);
-      if (pct > 0 && batch.subtotal >= minOrd) {
-        totalStoreDiscount += Math.round((batch.subtotal * pct) / 100);
-      }
-    });
-
-    const isFreeDelivery =
-      (allowChutkiPlus && isPlusActive) || totalItemsSubtotal >= freeDeliveryMinOrder;
-    const delCharge = isFreeDelivery ? 0 : baseDeliveryCharge;
-    const activeHandling = handlingFee > 0 ? handlingFee : 0;
-    const cleanTip = allowRiderTip
-      ? Math.max(0, Math.min(500, Math.round(Number(payload.riderTip || 0))))
-      : 0;
-    const deliverySlot = allowScheduledDelivery
-      ? sanitizeInputBounded(payload.deliverySlot || 'EXPRESS_15', 60)
-      : 'EXPRESS_15';
-    const targetCouponCode = (cmsCouponCode || 'GOSSAIGAON20').trim().toUpperCase();
-    const targetCouponDiscount = cmsCouponDiscount > 0 ? cmsCouponDiscount : 20;
-    const targetCouponMinOrder = cmsCouponMinOrder > 0 ? cmsCouponMinOrder : 100;
-    const submittedCouponCode = (payload.appliedCouponCode || '').trim().toUpperCase();
-    const isCouponValid =
-      allowCoupons &&
+    const freeDelivery = (allowChutkiPlus && isPlusActive) || subtotal >= freeDeliveryMinOrder;
+    const deliveryFee = freeDelivery ? 0 : Math.max(0, baseDeliveryCharge);
+    const handling = Math.max(0, handlingFee);
+    const tip = allowRiderTip ? Math.max(0, Math.min(500, Math.round(Number(payload.riderTip || 0)))) : 0;
+    const couponCode = (cmsCouponCode || 'GOSSAIGAON20').trim().toUpperCase();
+    const couponDiscount = allowCoupons &&
       Number(payload.appliedDiscount || 0) > 0 &&
-      submittedCouponCode === targetCouponCode &&
-      totalItemsSubtotal >= targetCouponMinOrder;
-    const effectiveCouponDiscount = isCouponValid ? targetCouponDiscount : 0;
-    const effectiveCouponCode = isCouponValid ? submittedCouponCode : '';
-    const netPayableTotal = Math.max(
-      1,
-      totalItemsSubtotal +
-        delCharge +
-        activeHandling +
-        cleanTip -
-        totalStoreDiscount -
-        effectiveCouponDiscount
-    );
+      (payload.appliedCouponCode || '').trim().toUpperCase() === couponCode &&
+      subtotal >= (cmsCouponMinOrder || 100)
+        ? Math.max(0, cmsCouponDiscount || 20) : 0;
+    const expectedTotal = Math.max(1, subtotal + deliveryFee + handling + tip - storeDiscount - couponDiscount);
+    const expectedPaise = Math.round(expectedTotal * 100);
 
-    const cashbackEligibleAmount = Math.max(
-      0,
-      totalItemsSubtotal - totalStoreDiscount - effectiveCouponDiscount
-    );
-    const cashbackEarned = allowCashback
-      ? calculateOrderCashback(
-          cashbackEligibleAmount,
-          payload.paymentMode,
-          cashbackPercent
-        )
-      : 0;
-
-    if (payload.paymentMode === 'WALLET') {
-      const curBal = Number(customerProfile?.walletBalance || 0);
-      if (curBal < netPayableTotal) {
-        triggerHaptic('error');
-        showToast(
-          `Insufficient Wallet balance (Need ₹${netPayableTotal.toFixed(0)})!`,
-          'danger'
-        );
-        return;
-      }
+    if (minOrderAmount > 0 && subtotal < minOrderAmount) {
+      showToast(\`Minimum order ₹\${minOrderAmount} hai!\`, 'danger');
+      return;
     }
-
-    const fraudCheck = evaluateOrderFraudShield({
+    const disabled =
+      (payload.paymentMode === 'COD' && !allowCod) ||
+      (payload.paymentMode === 'UPI' && !allowUpi) ||
+      (payload.paymentMode === 'WALLET' && !allowWalletPayment);
+    if (disabled) {
+      showToast(\`\${payload.paymentMode} payment is disabled by Admin.\`, 'danger');
+      return;
+    }
+    if (payload.paymentMode === 'WALLET' && Number(customerProfile?.walletBalance || 0) < expectedTotal) {
+      showToast(\`Insufficient Wallet balance (Need ₹\${expectedTotal.toFixed(2)}).\`, 'danger');
+      return;
+    }
+    const fraud = evaluateOrderFraudShield({
       orders: cachedOrders,
-      totalAmount: netPayableTotal,
+      totalAmount: expectedTotal,
       paymentMode: payload.paymentMode,
       customerBlocked: customerProfile?.blocked === true,
       spamScore: customerProfile?.spamScore,
@@ -1931,248 +1813,120 @@ export default function App() {
       blockCodForFlaggedUsers,
       spamAutoBlockThreshold,
     });
-    if (fraudCheck.block && fraudCheck.reason) {
-      triggerHaptic('error');
-      showToast(fraudCheck.reason, 'danger');
+    if (fraud.block && fraud.reason) {
+      showToast(fraud.reason, 'danger');
       return;
     }
-
-    const spamCheck = evaluateSpamRisk(
-      cachedOrders,
-      netPayableTotal,
-      payload.paymentMode
-    );
-    if (spamCheck.block && spamCheck.reason) {
-      triggerHaptic('error');
-      showToast(spamCheck.reason, 'danger');
+    const spam = evaluateSpamRisk(cachedOrders, expectedTotal, payload.paymentMode);
+    if (spam.block && spam.reason) {
+      showToast(spam.reason, 'danger');
       return;
     }
 
     setIsPlacingOrder(true);
-
+    if (!checkoutIdempotencyRef.current) checkoutIdempotencyRef.current = crypto.randomUUID();
     try {
-      if (payload.paymentMode === 'UPI' && strictAntiScamShield) {
-        const existingUtrSnap = await get(ref(db, `usedUtrs/${utr}`));
-        if (existingUtrSnap.exists()) {
-          triggerHaptic('error');
-          showToast(
-            '🛡️ This UPI UTR has already been submitted. Duplicate UTR replay is blocked.',
-            'danger'
-          );
-          return;
-        }
-      }
-      const storeCount = Object.keys(storeBatches).length;
-      const deliveryOtp = Math.floor(1000 + Math.random() * 9000).toString();
-      const deliveryQrToken = generateDeliveryQrToken();
-      const accurateLocationLink =
-        detectedLat && detectedLng
-          ? `https://www.google.com/maps?q=${detectedLat},${detectedLng}`
-          : '';
-      const batchGroupId = 'COMBO_' + Date.now();
-      const cardTxRef = payload.paymentMode === 'CARD' ? `CARD_${Date.now().toString().slice(-8)}` : '';
-
-      if (payload.paymentMode === 'WALLET') {
-        const txResult = await runTransaction(
-          ref(db, `customers/${activeUid}/walletBalance`),
-          (bal) => {
-            const cur = Number(bal || 0);
-            if (cur < netPayableTotal) return;
-            return Number((cur - netPayableTotal).toFixed(2));
-          }
-        );
-        if (!txResult.committed) {
-          triggerHaptic('error');
-          showToast('Insufficient Wallet balance!', 'danger');
-          return;
-        }
-        await push(ref(db, `walletTransactions/${activeUid}`), {
-          type: 'DEBIT',
-          amount: Number(netPayableTotal.toFixed(2)),
-          note: 'Paid for grocery order',
-          createdAt: Date.now(),
-        });
-      }
-
-      const orderPromises: Array<PromiseLike<unknown>> = [];
-      let isFirstStore = true;
-      let remainingCoupon = effectiveCouponDiscount;
-
-      Object.entries(storeBatches).forEach(([sId, batch]) => {
-        const currentStore = stores[sId] || {};
-        const assignedRiderUid = findNearestAvailableRider(
-          deliveryPartners,
-          currentStore.lat,
-          currentStore.lng
-        );
-        const assignedRiderObj = assignedRiderUid
-          ? deliveryPartners[assignedRiderUid]
-          : null;
-        const isFirst = isFirstStore;
-        const batchDeliveryCharge = isFreeDelivery
-          ? 0
-          : isFirst
-            ? baseDeliveryCharge
-            : 0;
-        const batchHandlingFee =
-          handlingFee > 0 && isFirst ? handlingFee : 0;
-        const batchTip = isFirst ? cleanTip : 0;
-        const batchCashback = isFirst ? cashbackEarned : 0;
-        const pct = Number(currentStore.storeDiscountPercent || 0);
-        const minOrd = Number(currentStore.storeDiscountMinOrder || 0);
-        const batchStoreDiscount =
-          pct > 0 && batch.subtotal >= minOrd
-            ? Math.round((batch.subtotal * pct) / 100)
-            : 0;
-        const maxCouponForBatch = Math.max(0, batch.subtotal - batchStoreDiscount);
-        const batchCouponDiscount = Math.min(remainingCoupon, maxCouponForBatch);
-        remainingCoupon = Math.max(0, remainingCoupon - batchCouponDiscount);
-        isFirstStore = false;
-
-        const batchTotal = Math.max(
-          1,
-          batch.subtotal +
-            batchDeliveryCharge +
-            batchHandlingFee +
-            batchTip -
-            batchStoreDiscount -
-            batchCouponDiscount
-        );
-
-        const orderData = {
-          batchGroupId,
-          customerUid: activeUid,
-          restaurantId: sId,
-          deliveryUid: assignedRiderUid || null,
-          riderLat: assignedRiderObj?.lat || null,
-          riderLng: assignedRiderObj?.lng || null,
-          assignedAt: assignedRiderUid ? Date.now() : null,
-          items: batch.items,
-          subtotalAmount: Number(batch.subtotal.toFixed(2)),
-          deliveryCharge: Number(batchDeliveryCharge.toFixed(2)),
-          handlingFee: Number(batchHandlingFee.toFixed(2)),
-          riderTip: batchTip,
-          deliverySlot,
-          cashbackEarned: batchCashback,
-          storeDiscountAmount: Number(batchStoreDiscount.toFixed(2)),
-          discountAmount: Number(batchCouponDiscount.toFixed(2)),
-          couponCode: effectiveCouponCode,
-          totalAmount: Number(batchTotal.toFixed(2)),
-          address,
-          phone,
-          customerLat: detectedLat || null,
-          customerLng: detectedLng || null,
-          locationLink: accurateLocationLink,
-          deliveryOtp,
-          deliveryQrToken,
-          status: 'PLACED',
-          paymentMode: payload.paymentMode,
-          paymentStatus:
-            payload.paymentMode === 'UPI'
-              ? 'PENDING_VERIFICATION'
-              : payload.paymentMode === 'WALLET' || payload.paymentMode === 'CARD'
-                ? 'VERIFIED'
-                : 'COD',
-          transactionId:
-            payload.paymentMode === 'UPI'
-              ? utr
-              : payload.paymentMode === 'CARD'
-                ? cardTxRef
-                : '',
-          ...(cardLast4 ? { cardLast4 } : {}),
-          paymentScreenshot:
-            payload.paymentMode === 'UPI' ? payload.screenshotData || '' : '',
-          isSpamSuspect: spamCheck.isSpamSuspect || false,
-          spamReason: spamCheck.spamReason || '',
-          placedAt: Date.now(),
-          statusTimestamps: { PLACED: Date.now() },
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        orderPromises.push(push(ref(db, 'orders'), stripForbiddenKeysDeep(orderData)));
+      const result = await createCustomerOrder({
+        idempotency_key: checkoutIdempotencyRef.current,
+        payment_method: payload.paymentMode,
+        expected_total_paise: expectedPaise,
+        address,
+        phone,
+        delivery_latitude: detectedLat ?? customerProfile?.lat ?? null,
+        delivery_longitude: detectedLng ?? customerProfile?.lng ?? null,
+        location_link: detectedLocationLink || customerProfile?.locationLink || '',
+        delivery_slot: allowScheduledDelivery ? payload.deliverySlot || 'EXPRESS_15' : 'EXPRESS_15',
+        utr: payload.paymentMode === 'UPI' ? utr : '',
+        items: safeCart.map(item => ({
+          store_id: item.storeId,
+          product_id: item.itemId,
+          quantity: item.qty,
+        })),
       });
 
-      await Promise.all(orderPromises);
-
-      if (payload.paymentMode === 'UPI' && strictAntiScamShield && activeUid) {
-        await set(ref(db, `usedUtrs/${utr}`), {
-          uid: activeUid,
-          createdAt: Date.now(),
-        }).catch(() => undefined);
-      }
-
-      // Decrement product stockCount in RTDB if configured
-      verifiedCartItems.forEach((item) => {
-        const menuProd = allMenus[item.storeId]?.[item.itemId];
-        if (menuProd && typeof menuProd.stockCount === 'number') {
-          void runTransaction(
-            ref(db, `menus/${item.storeId}/${item.itemId}/stockCount`),
-            (curStock) => {
-              if (curStock === null || curStock === undefined) return curStock;
-              return Math.max(0, Number(curStock) - item.qty);
-            }
-          );
-        }
-      });
-
-      // Credit prepaid wallet cashback if earned
-      if (cashbackEarned > 0) {
-        await runTransaction(
-          ref(db, `customers/${activeUid}/walletBalance`),
-          (bal) => Number((Number(bal || 0) + cashbackEarned).toFixed(2))
-        );
-        await runTransaction(
-          ref(db, `customers/${activeUid}/totalCashbackEarned`),
-          (tot) => Number((Number(tot || 0) + cashbackEarned).toFixed(2))
-        );
-        await push(ref(db, `walletTransactions/${activeUid}`), {
-          type: 'CREDIT',
-          amount: cashbackEarned,
-          note: `🎉 ${cashbackPercent}% Cashback (${payload.paymentMode})`,
-          createdAt: Date.now(),
-        });
-      }
-
-      if (payload.paymentMode === 'UPI') {
-        recordUsedUtr(utr);
-      }
-      if (spamCheck.isSpamSuspect || fraudCheck.isSpamSuspect) {
-        void runTransaction(
-          ref(db, `customers/${activeUid}/spamScore`),
-          (s) => Number(s || 0) + 1
-        );
-      }
-
+      checkoutIdempotencyRef.current = '';
       setCartItems([]);
       setIsCheckoutOpen(false);
       setMenuStoreId(null);
       switchNav('orders');
       triggerHaptic('success');
-      if (cashbackEarned > 0) {
-        showToast(
-          `🎉 Order placed! ₹${cashbackEarned} cashback credited to Bazar Wallet.`,
-          'success'
-        );
+
+      try {
+        const wallet = await getCustomerWallet();
+        setCustomerProfile(prev => ({ ...(prev || {}), walletBalance: Number(wallet.balance_paise || 0) / 100 }));
+      } catch { /* order success must not be reversed by a wallet refresh error */ }
+
+      try {
+        const refreshed = await getCustomerOrders();
+        const mine: Record<string, Omit<OrderRecord, 'orderId'>> = {};
+        for (const raw of refreshed.orders || []) {
+          const orderId = String(raw.id || '');
+          if (!orderId) continue;
+          const storeId = String(raw.store_id || '');
+          const storeName = String(raw.store_name || stores[storeId]?.name || 'Grocery Store');
+          const createdAt = raw.created_at ? Date.parse(String(raw.created_at)) : Date.now();
+          const items = Array.isArray(raw.items) ? raw.items.map((item: Record<string, unknown>) => ({
+            itemId: String(item.product_id || ''),
+            name: String(item.product_name || 'Grocery Item'),
+            price: Number(item.unit_price_paise || 0) / 100,
+            qty: Number(item.quantity || 0),
+            imageUrl: String(item.image_key || ''),
+            storeId,
+            storeName,
+          })) : [];
+          mine[orderId] = {
+            customerUid: activeUid,
+            restaurantId: storeId,
+            batchGroupId: String(raw.batch_group_id || raw.checkout_request_id || orderId),
+            deliveryUid: raw.rider_id ? String(raw.rider_id) : null,
+            items,
+            subtotalAmount: Number(raw.subtotal_paise || 0) / 100,
+            deliveryCharge: Number(raw.delivery_fee_paise || 0) / 100,
+            totalAmount: Number(raw.total_paise || 0) / 100,
+            address: String(raw.customer_address || address),
+            phone: String(raw.customer_phone || phone),
+            customerLat: raw.delivery_latitude == null ? null : Number(raw.delivery_latitude),
+            customerLng: raw.delivery_longitude == null ? null : Number(raw.delivery_longitude),
+            locationLink: detectedLocationLink || '',
+            status: String(raw.status || 'pending').toUpperCase(),
+            paymentMode: String(raw.payment_method || payload.paymentMode).toUpperCase(),
+            paymentStatus: String(raw.payment_status || 'pending').toUpperCase(),
+            transactionId: String(raw.transaction_id || raw.payment_reference || ''),
+            placedAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+            createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+            updatedAt: raw.updated_at ? Date.parse(String(raw.updated_at)) : Date.now(),
+          };
+        }
+        setCachedOrders(mine);
+      } catch (refreshError) {
+        console.error('Order placed but order history refresh failed:', refreshError);
       }
-      pushNotification(
-        {
-          id: `placed_${batchGroupId}`,
-          title: `🛍️ Order Placed! PIN: ${deliveryOtp}`,
-          body: `Your order from ${storeCount} store${storeCount > 1 ? 's' : ''} is scheduled (${deliverySlot === 'EXPRESS_15' ? '15-min Express' : deliverySlot}).${allowDeliveryQr ? ' Delivery PIN & QR ready.' : ''}`,
-          tag: `gb-order-${batchGroupId}`,
-          type: 'ORDER',
-          targetTab: 'orders',
-          createdAt: Date.now(),
-          read: false,
-        },
-        true
-      );
-    } catch (err) {
-      triggerHaptic('error');
+
+      if (payload.paymentMode === 'UPI') recordUsedUtr(utr);
+      const orderCount = result.orders?.length || Object.keys(batches).length;
       showToast(
-        'Error: ' + (err instanceof Error ? err.message : 'Order failed'),
-        'danger'
+        result.payment_status === 'pending_verification'
+          ? \`Order created for ₹\${(Number(result.total_paise || expectedPaise) / 100).toFixed(2)}. UPI payment is pending Admin verification.\`
+          : \`Order placed successfully for ₹\${(Number(result.total_paise || expectedPaise) / 100).toFixed(2)} (\${orderCount} store order\${orderCount === 1 ? '' : 's'}).\`,
+        'success'
       );
+      if (payload.screenshotData && payload.paymentMode === 'UPI') {
+        showToast('Payment screenshot is not uploaded yet; Admin will verify using your UTR.', 'info');
+      }
+      pushNotification({
+        id: \`placed_\${result.checkout_id}\`,
+        title: '🛍️ Chutki order placed',
+        body: \`\${orderCount} store order\${orderCount === 1 ? '' : 's'} created. Payment: \${String(result.payment_status || '').toUpperCase()}.\`,
+        tag: \`chutki-order-\${result.checkout_id}\`,
+        type: 'ORDER',
+        targetTab: 'orders',
+        createdAt: Date.now(),
+        read: false,
+      }, true);
+    } catch (error) {
+      triggerHaptic('error');
+      showToast(error instanceof Error ? error.message : 'Order failed. Please retry.', 'danger');
+      // Keep the idempotency key after a network failure so retry cannot duplicate an order.
     } finally {
       setIsPlacingOrder(false);
     }
