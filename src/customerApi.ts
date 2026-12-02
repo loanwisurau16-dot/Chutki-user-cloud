@@ -327,3 +327,7 @@ export async function getCustomerFeedbacks(): Promise<{ feedback: Array<Record<s
 export async function getCustomerPublicSettings(): Promise<{ settings: Record<string, unknown> }> {
   return cloudflareRequest('/api/public-settings', { token: null });
 }
+
+export async function rateCustomerRider(order_id: string, rating: number, comment: string): Promise<void> {
+  await cloudflareRequest('/api/orders/rider-rating', { method: 'POST', body: { order_id, rating, comment } });
+}
