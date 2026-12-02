@@ -1121,15 +1121,16 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
     if(prior){
       const deliveryOtp=await deriveDeliveryOtp(prior.id);
       const expiryRow=await env.DB.prepare("SELECT delivery_otp_expires_at FROM orders WHERE checkout_request_id=? LIMIT 1").bind(prior.id).first();
-      const expiry=expiryRow?.delivery_otp_expires_at||"";
+      let expiry=expiryRow?.delivery_otp_expires_at||"";
       if(!expiry||Date.parse(expiry)<=Date.now()){
         const renewed=new Date(Date.now()+24*60*60*1000).toISOString();
         const otpBuffer=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryOtp));
         const otpHash=Array.from(new Uint8Array(otpBuffer)).map(b=>b.toString(16).padStart(2,"0")).join("");
         await env.DB.prepare("UPDATE orders SET delivery_otp_hash=?,delivery_otp_expires_at=? WHERE checkout_request_id=? AND LOWER(status) NOT IN ('delivered','cancelled')").bind(otpHash,renewed,prior.id).run();
+        expiry=renewed;
       }
       const orders=await env.DB.prepare("SELECT o.id,o.store_id,s.name AS store_name,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at FROM orders o LEFT JOIN stores s ON s.id=o.store_id WHERE o.checkout_request_id=? ORDER BY o.created_at,o.store_id").bind(prior.id).all();
-      return response({success:true,idempotent:true,checkout_id:prior.id,delivery_otp:deliveryOtp,delivery_otp_expires_at:new Date(Date.now()+24*60*60*1000).toISOString(),total_paise:prior.total_paise,payment_method:prior.payment_method,orders:orders.results||[]});
+      return response({success:true,idempotent:true,checkout_id:prior.id,delivery_otp:deliveryOtp,delivery_otp_expires_at:expiry,total_paise:prior.total_paise,payment_method:prior.payment_method,orders:orders.results||[]});
     }
 
     const map=new Map();
