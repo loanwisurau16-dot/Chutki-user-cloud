@@ -1513,9 +1513,9 @@ if (
 
     const now = new Date().toISOString();
 
-let pickupHash = 0;
-for (const ch of orderId) pickupHash = (Math.imul(pickupHash, 31) + ch.charCodeAt(0)) | 0;
-const pickupCode = String((pickupHash === -2147483648 ? 0 : Math.abs(pickupHash)) % 9000 + 1000);
+// Generate a cryptographically random one-time pickup code. Never derive it
+// from the order ID: order IDs may be visible to customers and riders.
+const pickupCode = String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000);
 
 const hashBuffer = await crypto.subtle.digest(
   "SHA-256",
