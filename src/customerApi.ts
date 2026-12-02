@@ -205,7 +205,7 @@ export { CLOUDFLARE_API_BASE };
 
 
 export async function requestCustomerVerification(email: string): Promise<{ message: string }> {
-  return cloudflareRequest('/api/auth/customer/resend-verification', {
+  return cloudflareRequest<{ message: string }>('/api/auth/customer/resend-verification', {
     method: 'POST',
     token: null,
     body: { email: email.trim().toLowerCase() },
@@ -213,7 +213,7 @@ export async function requestCustomerVerification(email: string): Promise<{ mess
 }
 
 export async function verifyCustomerEmail(token: string): Promise<{ message: string }> {
-  return cloudflareRequest('/api/auth/customer/verify-email', {
+  return cloudflareRequest<{ message: string }>('/api/auth/customer/verify-email', {
     method: 'POST',
     token: null,
     body: { token },
@@ -221,7 +221,7 @@ export async function verifyCustomerEmail(token: string): Promise<{ message: str
 }
 
 export async function requestCustomerPasswordReset(email: string): Promise<{ message: string }> {
-  return cloudflareRequest('/api/auth/forgot-password', {
+  return cloudflareRequest<{ message: string }>('/api/auth/forgot-password', {
     method: 'POST',
     token: null,
     body: { email: email.trim().toLowerCase() },
@@ -229,7 +229,7 @@ export async function requestCustomerPasswordReset(email: string): Promise<{ mes
 }
 
 export async function resetCustomerPassword(token: string, password: string): Promise<{ message: string }> {
-  return cloudflareRequest('/api/auth/customer/reset-password', {
+  return cloudflareRequest<{ message: string }>('/api/auth/customer/reset-password', {
     method: 'POST',
     token: null,
     body: { token, password },
