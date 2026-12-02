@@ -44,3 +44,7 @@ The second migration adds `users.email_verified_at`, `users.email_verification_r
 - Back up D1, apply migrations, deploy Worker, and run customer/rider/store/admin end-to-end tests.
 
 No production D1 migration or Worker deployment has been performed by this change.
+
+## Google sign-in
+
+Set the Worker variable `GOOGLE_CLIENT_ID` to the exact OAuth Web client ID used by the Android Google sign-in plugin. The staged `POST /api/auth/google` route validates the supplied ID token through Google's token validation endpoint, checks the audience and issuer, and requires `email_verified=true` before issuing a Chutki JWT. The React UI still needs to call this route; its current Google flow still uses Firebase.
