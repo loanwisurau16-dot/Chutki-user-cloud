@@ -19,7 +19,7 @@ jobs:
       - name: Check Worker JavaScript syntax
         run: node --check backend/chutki-api/worker.js
       - name: Install customer app dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --legacy-peer-deps --no-audit --no-fund
       - name: TypeScript check
         run: npm run lint
       - name: Production build
