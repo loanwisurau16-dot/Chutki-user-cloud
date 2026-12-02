@@ -251,6 +251,20 @@ export async function cancelCustomerAccountDeletion(): Promise<void> {
 }
 
 
+
+export async function activateCustomerMembership(amount_paise: number, validity_days: number): Promise<{ expires_at: string }> {
+  return cloudflareRequest('/api/customer/membership/activate', { method: 'POST', body: { amount_paise, validity_days } });
+}
+
+export async function addCustomerRiderTip(order_id: string, amount_paise: number, pay_via: 'WALLET' | 'DOORSTEP'): Promise<void> {
+  await cloudflareRequest('/api/customer/rider-tip', { method: 'POST', body: { order_id, amount_paise, pay_via } });
+}
+
+export async function cancelCustomerOrders(order_ids: string[], reason: string): Promise<void> {
+  await cloudflareRequest('/api/orders/cancel', { method: 'POST', body: { order_ids, reason } });
+}
+
+
 export { CLOUDFLARE_API_BASE };
 
 
