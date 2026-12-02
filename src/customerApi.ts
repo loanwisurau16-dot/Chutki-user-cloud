@@ -153,14 +153,30 @@ export async function getCustomerOrders(): Promise<{ orders: Array<Record<string
   return cloudflareRequest('/api/orders');
 }
 
+export interface CustomerCheckoutResult {
+  success: boolean;
+  checkout_id: string;
+  total_paise: number;
+  payment_method: string;
+  payment_status: string;
+  orders: Array<Record<string, unknown>>;
+  note?: string;
+}
+
 export async function createCustomerOrder(input: {
-  store_id: string;
-  items: Array<{ product_id: string; quantity: number }>;
-  delivery_latitude: number;
-  delivery_longitude: number;
-  [key: string]: unknown;
-}): Promise<Record<string, unknown>> {
-  return cloudflareRequest('/api/orders', { method: 'POST', body: input });
+  idempotency_key: string;
+  payment_method: 'COD' | 'UPI' | 'WALLET';
+  expected_total_paise: number;
+  address: string;
+  phone: string;
+  delivery_latitude?: number | null;
+  delivery_longitude?: number | null;
+  location_link?: string;
+  delivery_slot: string;
+  utr?: string;
+  items: Array<{ store_id: string; product_id: string; quantity: number }>;
+}): Promise<CustomerCheckoutResult> {
+  return cloudflareRequest<CustomerCheckoutResult>('/api/orders', { method: 'POST', body: input });
 }
 
 export async function getCustomerWallet(): Promise<{
