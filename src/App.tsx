@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { activateCustomerMembership, addCustomerFavorite, addCustomerRiderTip, addCustomerSavedStore, cancelCustomerAccountDeletion, cancelCustomerOrders, createCustomerOrder, createWalletRequest, customerLogout, getCustomerAccountDeletion, getCustomerAssignedRiders, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerPublicSettings, getCustomerSavedStores, getCustomerSession, getCustomerWallet, removeCustomerFavorite, removeCustomerSavedStore, requestCustomerRefund, scheduleCustomerAccountDeletion, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
+import { activateCustomerMembership, addCustomerFavorite, addCustomerRiderTip, addCustomerSavedStore, cancelCustomerAccountDeletion, cancelCustomerOrders, createCustomerOrder, createWalletRequest, customerLogout, getCustomerAccountDeletion, getCustomerAssignedRiders, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerPublicSettings, getCustomerSavedStores, getCustomerSession, getCustomerWallet, removeCustomerFavorite, removeCustomerSavedStore, requestCustomerRefund, rateCustomerRider, scheduleCustomerAccountDeletion, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
   CartItem,
@@ -2680,6 +2680,15 @@ export default function App() {
               window.history.pushState({ modal: 'cancel' }, '');
             }}
             onReorderOrder={handleReorderPastOrder}
+            onRateRider={async (orderId, rating, comment) => {
+              try {
+                await rateCustomerRider(orderId, rating, comment);
+                showToast('Thanks! Your rider rating was submitted.', 'success');
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Could not submit rider rating.', 'danger');
+                throw err;
+              }
+            }}
           />
         )}
 
