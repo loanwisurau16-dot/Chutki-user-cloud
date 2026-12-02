@@ -55,9 +55,6 @@ interface AuthScreenProps {
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   brandName,
-  allowReferrals,
-  referrerBonus,
-  refereeBonus,
   showToast,
   onDetectedGps,
   detectedLat,
