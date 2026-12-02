@@ -38,3 +38,11 @@ The Admin login client enforces `user.role === "admin"`; customer login must use
 - Do not put Worker secrets, JWT signing secrets, D1 credentials, or payment secrets in browser environment variables.
 - Keep the current customer UI and workflows intact.
 - No production Worker deployment or D1 mutation is performed by this source import.
+
+
+## Additional backend discovery (2026-12-02)
+- The Admin client config identifies the current Admin Worker base as `https://chutki-api.nurhussainpramanik15.workers.dev`.
+- The Admin client calls `POST /api/auth/login` and `GET /api/auth/me`, and explicitly rejects any returned user whose role is not `admin`. These routes therefore cannot be assumed to be customer auth.
+- The Rider repository contains a separate Worker source at `chutki-rider-d1/cloudflare-backend/src/index.js`, with Wrangler name `chutki-rider-api` and D1 binding configured for `chutki-production`. Its `/api/auth/login` and `/api/auth/register` handlers query/insert the `riders` table; they are rider-only and must not be reused for customers.
+- A transport-only client was added at `src/cloudflareApi.ts`. It supports configurable Worker base URL, JSON requests, Bearer JWT attachment, session-scoped token storage, and normalized errors. It intentionally contains no guessed feature endpoints.
+- The source for the deployed `chutki-api` Worker and a customer-role route contract have not yet been found in the accessible repositories. Customer authentication and D1 feature migrations remain blocked on those verified contracts.
