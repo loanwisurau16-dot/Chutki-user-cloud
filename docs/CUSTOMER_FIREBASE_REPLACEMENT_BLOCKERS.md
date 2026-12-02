@@ -1,67 +1,77 @@
-# Customer Firebase Removal — Completion Audit
+# Customer Firebase Removal — Remaining Work Audit
 
 Branch: `customer-worker-api-migration`
+Status checked: 2026-12-02
 
 ## Status
 
-This is an audit of the current customer frontend and the staged Cloudflare Worker migration. It is **not** a declaration that Firebase has been removed. The frontend still imports Firebase Auth and Realtime Database. Do not remove the Firebase dependency or `src/firebase.ts` until every item below has a tested Cloudflare replacement.
+Firebase removal is **not complete**. The Customer branch has a substantial Cloudflare migration, but the UI still contains direct Firebase Realtime Database access. Keep the Firebase SDK/config until every remaining call site has a tested replacement.
 
-## Verified frontend Firebase dependencies
+## What is already migrated in this branch
 
-### Authentication — `src/components/AuthScreen.tsx` and `src/App.tsx`
-- Email/password sign-in via Firebase Auth.
-- Email/password account creation via Firebase Auth.
-- Password reset email.
-- Email verification and resend/check flow in the app shell.
-- Google sign-in (native Capacitor plugin and web popup).
-- Firebase auth state listener and Firebase sign-out.
-- Customer profile creation during signup/Google sign-in.
-- Referral lookup across all Firebase customer records.
-- Referral bonus writes to referrer and new-customer wallets.
+- Email/password registration and login use Cloudflare JWT.
+- Catalog, customer profile, order history, wallet ledger/requests, product favorites, refunds and feedback have typed Cloudflare API services.
+- Multi-store checkout is calculated and committed by the Worker, not trusted to client totals.
+- Card checkout is removed from the UI and rejected by the Worker.
+- Firebase Messaging token acquisition/writes were removed. Current notifications are local/in-app only.
 
-### Realtime data — `src/App.tsx`
-- Public listeners: `admin/settings`, `restaurants`, `menus`, `deliveryPartners`.
-- Customer listeners: `customers/{uid}`, `walletTransactions/{uid}`, `feedbacks`, and the global `orders` collection filtered client-side.
-- Profile GPS and profile updates.
-- Customer order create, cancellation, rating, and other order actions.
-- Wallet and payment-related writes.
-- Feedback writes.
-- Account deletion schedule/cancel and automatic customer record deletion.
-- Additional writes and transactions exist elsewhere in App.tsx and must be exhaustively mapped before removal.
+## Remaining Firebase call sites
 
-### Notifications — `src/hooks/usePushNotifications.ts`
-- Firebase Messaging token acquisition.
-- FCM token and push-enabled flag writes to `customers/{uid}`.
-- Existing inbox is partly localStorage, but live order/wallet/announcement notification triggers currently depend on Firebase RTDB listeners in App.tsx.
+### `src/App.tsx`
 
-## Cloudflare replacement gaps that block safe cutover
+- Firebase imports remain: Auth `User` type and Realtime Database `get`, `onValue`, `push`, `ref`, `runTransaction`, `set`, `update`.
+- Public listener remains for `deliveryPartners`.
+- Customer writes remain for `favoriteStores`, wallet balance and wallet transaction ledger.
+- Profile updates still write directly to `customers/{uid}`.
+- Order cancellation/status/rating and related order writes still target Firebase.
+- Refund requests still write to the legacy `refundRequests` node.
+- Account deletion still deletes/schedules deletion in the Firebase customer node.
 
-1. Cloudflare auth must support equivalent customer identity/session lifecycle. The staged email/password login/register API is not enough to replace Google OAuth, email verification, password reset, and session refresh/revocation.
-2. Customer data endpoints must cover every read/write currently made by App.tsx, with strict customer ownership checks.
-3. Catalog API must supply the full settings, store, menu and rider data shapes expected by the existing UI. It must return only approved/active data; never bypass Admin approval.
-4. Orders: current Worker API is one-store-per-order. The UI supports grouped/multi-store carts. Atomic multi-store checkout and server-side pricing, coupon, delivery, stock and payment validation must be designed before cutover.
-5. Cancellation, rating, refunds, tips, wallet debit/credit, cashback, referral rewards and payment evidence must be server-authoritative and transactional. Client-side wallet or payment checks are not secure.
-6. Notifications need a non-Firebase token registration and delivery design, plus server-side events or polling/SSE/WebSocket strategy. Do not keep a Firebase Messaging dependency hidden after claiming Firebase removal.
-7. Account deletion must be implemented server-side with retention policy and cleanup of related records; a client-only delete of a profile row is not equivalent.
-8. Production D1 migration `0002_customer_api.sql` has only been staged. It has not been applied. Review SQL and take a backup/confirm rollback plan before any production migration.
-9. The staged Worker source is a snapshot of the deployed Worker plus new routes. It has not been deployed. Reconcile it against the current deployed Worker immediately before any deployment to avoid overwriting newer production changes.
+### Firebase files/dependencies
 
-## Safe cutover checklist
+- `src/firebase.ts` is still present.
+- `firebase` remains in `package.json`.
+- Remove these only after the final source-tree scan shows zero Firebase imports or references.
 
-- [ ] Map every Firebase import and every RTDB/Auth call site across the complete source tree.
-- [ ] Implement and test all Cloudflare API routes and data contracts.
-- [ ] Implement Google OAuth verification, email verification, password reset, and session lifecycle or explicitly remove those UX options with product approval.
-- [ ] Implement atomic multi-store order creation and server-authoritative payment/wallet logic.
-- [ ] Replace live data subscriptions with a tested refresh/polling/event strategy.
-- [ ] Replace FCM with the chosen notification delivery implementation.
-- [ ] Implement server-side account deletion and retention.
-- [ ] Apply additive D1 migration only after review, backup and explicit production approval.
-- [ ] Deploy Worker only after staging tests and explicit production approval.
-- [ ] Wire the frontend to Cloudflare and run typecheck, build, auth, catalog, profile, wallet, order, cancellation, refund, rating and notification tests.
-- [ ] Remove Firebase SDK, Firebase config, Firebase messaging/service-worker configuration and unused Google Firebase auth dependencies only after zero Firebase references remain.
-- [ ] Verify customer, rider, store and admin all continue using the same existing D1 database.
-- [ ] Confirm production smoke tests and rollback plan.
+### Notifications
 
-## Safety note
+- `usePushNotifications.ts` no longer acquires or writes Firebase Messaging tokens.
+- Remote push delivery is not implemented; current notification behaviour is local/in-app only.
 
-No production D1 writes, schema migration, or Worker deployment were performed as part of this audit. The existing shared production D1 must not be dropped or reset.
+## Cloudflare routes available in the migration Worker source
+
+- Auth: register, login, me, Google token exchange, forgot-password, customer verification/reset handlers.
+- Public data: catalog and public settings.
+- Customer: profile, wallet, wallet requests, product favorites, refunds, feedback.
+- Orders: customer order history and atomic multi-store checkout.
+
+The migration Worker source is in the Customer PR branch and has not yet been deployed to the production Worker. Do not switch the app to these routes in production until the shared Worker is deployed and smoke-tested.
+
+## Remaining backend/API work
+
+1. Add a customer-owned favorite-stores route/table.
+2. Add server-authoritative customer order cancellation and rating/tip routes; migrate the remaining direct order writes.
+3. Move referral lookup/reward credits into an idempotent Worker transaction.
+4. Implement server-side account deletion scheduling, retention and related-record cleanup.
+5. Choose and implement remote notification delivery without Firebase (or explicitly keep notifications local-only).
+6. Verify all customer profile/location fields expected by the UI are persisted in D1.
+
+## Environment blockers
+
+- Production Worker has no live `GOOGLE_CLIENT_ID` variable yet; Google sign-in will fail until configured.
+- Resend has no verified sending domain. `RESEND_FROM` and `CUSTOMER_APP_URL` are absent, so email reset/verification cannot be called production-ready.
+- Email/password registration currently sets verification as not required, so ordinary password registration/login does not depend on Resend.
+
+## Verified D1 status
+
+The existing production D1 was inspected read-only. Customer profile/auth, favorites, refund, feedback, checkout, wallet and payout fields are present; migrations 0002–0007 were applied additively. Do not reapply them blindly and do not reset/drop the database.
+
+## Final cutover checklist
+
+- [ ] Replace all remaining RTDB reads/writes listed above with authenticated Worker APIs.
+- [ ] Add automated tests for ownership, wallet invariants, checkout idempotency and order lifecycle.
+- [ ] Confirm Store, Rider and Admin use the same deployed Worker and D1 contracts.
+- [ ] Configure required Worker variables and notification delivery.
+- [ ] Run complete source scan for Firebase imports/config/SDK usage.
+- [ ] Run typecheck, Vite build, APK build and real-device/API smoke tests.
+- [ ] Only then remove `src/firebase.ts`, Firebase packages/configuration and Firebase service-worker files.
