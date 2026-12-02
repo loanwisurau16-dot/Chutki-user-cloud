@@ -389,8 +389,10 @@ export default {
         }
         if (!user) {
           const id = crypto.randomUUID();
+          const randomSalt = crypto.getRandomValues(new Uint8Array(16));
+          const randomPasswordHash = b64(randomSalt) + ":" + b64(crypto.getRandomValues(new Uint8Array(32)));
           await env.DB.batch([
-            env.DB.prepare("INSERT INTO users(id,email,password_hash,name,phone,role,status,email_verified_at,email_verification_required) VALUES(?,?,NULL,?,NULL,'customer','active',CURRENT_TIMESTAMP,0)").bind(id,email,name),
+            env.DB.prepare("INSERT INTO users(id,email,password_hash,name,phone,role,status,email_verified_at,email_verification_required) VALUES(?,?,?, ?,NULL,'customer','active',CURRENT_TIMESTAMP,0)").bind(id,email,randomPasswordHash,name),
             env.DB.prepare("INSERT INTO customer_profiles(customer_id,address,location_link,referral_code,updated_at) VALUES(?,'','',?,CURRENT_TIMESTAMP)").bind(id,"GB"+id.replace(/[^A-Za-z0-9]/g,"").slice(0,6).toUpperCase())
           ]);
           user = { id, email, name, role: "customer", status: "active", token_version: 0 };
