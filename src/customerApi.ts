@@ -156,6 +156,8 @@ export async function getCustomerOrders(): Promise<{ orders: Array<Record<string
 export interface CustomerCheckoutResult {
   success: boolean;
   checkout_id: string;
+  delivery_otp: string;
+  delivery_otp_expires_at: string;
   total_paise: number;
   payment_method: string;
   payment_status: string;
