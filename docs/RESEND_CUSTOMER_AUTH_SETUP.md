@@ -1,6 +1,6 @@
 # Resend setup for Chutki customer authentication
 
-This branch contains a **staged** customer email-authentication implementation. It is not active in production until the D1 migrations and Worker deployment are completed and tested.
+This branch keeps customer password and Google authentication independent of email delivery. Email verification and email-based password reset are deferred because no verified sending domain is configured. These changes are staged only; they are not active in production until the D1 migration, Worker deployment, and frontend migration are completed and tested.
 
 ## Resend free plan
 
@@ -32,12 +32,18 @@ The second migration adds `users.email_verified_at`, `users.email_verification_r
 - `POST /api/auth/customer/verify-email` — accepts `{ "token": "..." }`; token is one-use and expires after 24 hours.
 - `POST /api/auth/forgot-password` — customer reset email; preserves the existing rider-to-Admin support-ticket flow.
 - `POST /api/auth/customer/reset-password` — accepts `{ "token": "...", "password": "..." }`; token is one-use and expires after one hour. Password reset increments `token_version` to revoke existing JWT sessions.
-- Existing `POST /api/auth/register` sends a verification email after creating the customer and stores their delivery address in `customer_profiles`.
+- `POST /api/auth/register` creates a customer without requiring email verification, returns a Cloudflare JWT, and stores their delivery address in `customer_profiles`.
+
+## No-domain operating mode
+
+- Customer password login and Google login are designed to work without Resend.
+- Email verification and customer email-password reset must remain unavailable until a sending domain is verified and the app has a verified reset/verification screen.
+- The current React auth screen and main app still use Firebase Auth and Firebase Realtime Database. Updating the API helper alone does **not** switch the live customer UI to Cloudflare. Do not deploy this as a completed Firebase replacement.
 
 ## Still required before production cutover
 
 - Finish Google ID-token verification and Google sign-in exchange against the Worker.
-- Wire the customer React authentication screens and query-token handling to `src/customerApi.ts`; the existing UI still contains Firebase Auth calls.
+- Migrate the React authentication screens and app session lifecycle from Firebase Auth to `src/customerApi.ts`, then migrate all Firebase Realtime Database reads/writes. The current UI still contains Firebase Auth calls.
 - Complete customer frontend Firebase RTDB read/write migration and push-notification replacement.
 - Complete server-authoritative atomic multi-store checkout, payment verification, wallet ledger and idempotency.
 - Reconcile the branch Worker snapshot with the currently deployed Worker before any deployment.
