@@ -1111,10 +1111,25 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
     if (!Array.isArray(body.items)||body.items.length<1||body.items.length>60) return response({success:false,message:"Cart must contain between 1 and 60 items."},400);
     if (!Number.isSafeInteger(expected)||expected<1) return response({success:false,message:"Invalid checkout total. Refresh the cart."},400);
 
+    const deriveDeliveryOtp=async(checkoutId)=>{
+      const hmacKey=await crypto.subtle.importKey("raw",new TextEncoder().encode(String(env.JWT_SECRET||"")), {name:"HMAC",hash:"SHA-256"}, false, ["sign"]);
+      const signature=await crypto.subtle.sign("HMAC",hmacKey,new TextEncoder().encode(checkoutId));
+      const value=new DataView(signature).getUint32(0,false);
+      return String(value%9000+1000);
+    };
     const prior=await env.DB.prepare("SELECT id,total_paise,payment_method FROM customer_checkout_requests WHERE customer_id=? AND idempotency_key=? LIMIT 1").bind(authResult.user.id,key).first();
     if(prior){
+      const deliveryOtp=await deriveDeliveryOtp(prior.id);
+      const expiryRow=await env.DB.prepare("SELECT delivery_otp_expires_at FROM orders WHERE checkout_request_id=? LIMIT 1").bind(prior.id).first();
+      const expiry=expiryRow?.delivery_otp_expires_at||"";
+      if(!expiry||Date.parse(expiry)<=Date.now()){
+        const renewed=new Date(Date.now()+24*60*60*1000).toISOString();
+        const otpBuffer=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryOtp));
+        const otpHash=Array.from(new Uint8Array(otpBuffer)).map(b=>b.toString(16).padStart(2,"0")).join("");
+        await env.DB.prepare("UPDATE orders SET delivery_otp_hash=?,delivery_otp_expires_at=? WHERE checkout_request_id=? AND LOWER(status) NOT IN ('delivered','cancelled')").bind(otpHash,renewed,prior.id).run();
+      }
       const orders=await env.DB.prepare("SELECT o.id,o.store_id,s.name AS store_name,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at FROM orders o LEFT JOIN stores s ON s.id=o.store_id WHERE o.checkout_request_id=? ORDER BY o.created_at,o.store_id").bind(prior.id).all();
-      return response({success:true,idempotent:true,checkout_id:prior.id,total_paise:prior.total_paise,payment_method:prior.payment_method,orders:orders.results||[]});
+      return response({success:true,idempotent:true,checkout_id:prior.id,delivery_otp:deliveryOtp,delivery_otp_expires_at:new Date(Date.now()+24*60*60*1000).toISOString(),total_paise:prior.total_paise,payment_method:prior.payment_method,orders:orders.results||[]});
     }
 
     const map=new Map();
@@ -1152,7 +1167,7 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
     if(method!=="UPI"&&utr) return response({success:false,message:"UTR is only accepted for UPI orders."},400);
 
     const checkoutId=crypto.randomUUID(), now=new Date().toISOString();
-    const deliveryOtp=String(crypto.getRandomValues(new Uint32Array(1))[0]%9000+1000);
+    const deliveryOtp=await deriveDeliveryOtp(checkoutId);
     const otpHashBuffer=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryOtp));
     const deliveryOtpHash=Array.from(new Uint8Array(otpHashBuffer)).map(b=>b.toString(16).padStart(2,"0")).join("");
     const deliveryOtpExpiresAt=new Date(Date.now()+24*60*60*1000).toISOString();
