@@ -49,7 +49,6 @@ import {
   mapAuthErrorSafe,
   reconcileCartWithCatalog,
   recordRateLimitedAction,
-  requiresStrictEmailVerification,
   sanitizeInputBounded,
   sanitizeStoredCartItems,
   stripForbiddenKeysDeep,
