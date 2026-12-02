@@ -1,4 +1,4 @@
-import { handleCustomerEmailAuth, sendCustomerVerificationEmail } from "./customer-email-auth.js";
+import { handleCustomerEmailAuth } from "./customer-email-auth.js";
 
 const encoder = new TextEncoder();
 
@@ -322,29 +322,22 @@ export default {
         await env.DB.prepare(`
           INSERT INTO users
           (id, email, password_hash, name, phone, role, status, email_verification_required)
-          VALUES (?, ?, ?, ?, ?, 'customer', 'active', 1)
+          VALUES (?, ?, ?, ?, ?, 'customer', 'active', 0)
         `).bind(id, email, storedHash, name, phone || null).run();
 
         await env.DB.prepare(
           "INSERT INTO customer_profiles(customer_id,address,location_link,referral_code,updated_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)"
         ).bind(id, address, locationLink, "GB" + id.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase()).run();
 
-        let emailVerificationSent = false;
-        try {
-          await sendCustomerVerificationEmail(env, { id, name, email });
-          emailVerificationSent = true;
-        } catch {
-          // Account remains pending verification; the customer can safely retry email delivery.
-        }
-
+        const user = { id, email, name, role: "customer", token_version: 0 };
+        const token = await makeToken(user, env.JWT_SECRET);
         return response({
           success: true,
-          message: emailVerificationSent
-            ? "Customer registered. Check your email to verify the account."
-            : "Customer registered. Email delivery is pending; request another verification email.",
-          userId: id,
-          emailVerificationRequired: true,
-          emailVerificationSent
+          token,
+          expiresIn: 7200,
+          user: { id, email, name, role: "customer" },
+          emailVerificationRequired: false,
+          message: "Customer account created successfully."
         }, 201);
 
       } catch (error) {
@@ -428,10 +421,6 @@ export default {
             user.status !== "active") {
           return response({ success: false, message: "Invalid credentials" }, 401);
         }
-        if (user.role === "customer" && Number(user.email_verification_required || 0) === 1) {
-          return response({ success: false, code: "EMAIL_NOT_VERIFIED", message: "Verify your email before signing in." }, 403);
-        }
-
         const [saltText, hashText] = user.password_hash.split(":");
 
         if (!saltText || !hashText) {
