@@ -9,7 +9,6 @@ import {
 import { compressImageToDataUrl, DEFAULT_PRODUCT_IMG } from '../utils/imageUtils';
 import {
   buildVerifiedUpiUri,
-  validatePaymentCard,
   validateUpiUtr,
 } from '../utils/security';
 import { triggerHaptic } from '../utils/haptics';
@@ -35,7 +34,6 @@ interface CheckoutModalProps {
   customDeliverySlots?: string[];
   allowCod: boolean;
   allowUpi: boolean;
-  allowCardPayment?: boolean;
   allowWalletPayment?: boolean;
   allowCoupons: boolean;
   cmsCouponCode: string;
@@ -55,17 +53,13 @@ interface CheckoutModalProps {
   onPlaceOrder: (payload: {
     address: string;
     phone: string;
-    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET';
+    paymentMode: 'COD' | 'UPI' | 'WALLET';
     utr: string;
     screenshotData: string;
     appliedDiscount: number;
     appliedCouponCode: string;
     riderTip: number;
     deliverySlot: string;
-    cardHolderName?: string;
-    cardNumber?: string;
-    cardExpiry?: string;
-    cardCvv?: string;
   }) => void;
   showToast: (msg: string, type?: 'success' | 'danger' | 'info') => void;
 }
@@ -91,7 +85,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   customDeliverySlots,
   allowCod,
   allowUpi,
-  allowCardPayment = true,
   allowWalletPayment = true,
   allowCoupons,
   cmsCouponCode,
@@ -111,12 +104,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onPlaceOrder,
   showToast,
 }) => {
-  const availablePayModes: Array<'COD' | 'UPI' | 'CARD' | 'WALLET'> = [];
+  const availablePayModes: Array<'COD' | 'UPI' | 'WALLET'> = [];
   if (allowCod) availablePayModes.push('COD');
   if (allowUpi) availablePayModes.push('UPI');
-  if (allowCardPayment) availablePayModes.push('CARD');
   if (allowWalletPayment) availablePayModes.push('WALLET');
-  const defaultPayMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' =
+  const defaultPayMode: 'COD' | 'UPI' | 'WALLET' =
     availablePayModes[0] || 'COD';
 
   const [address, setAddress] = useState(initialAddress);
@@ -124,17 +116,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [couponInput, setCouponInput] = useState('');
   const [appliedDiscount, setAppliedDiscount] = useState(0);
   const [appliedCouponCode, setAppliedCouponCode] = useState('');
-  const [paymentMode, setPaymentMode] = useState<'COD' | 'UPI' | 'CARD' | 'WALLET'>(
+  const [paymentMode, setPaymentMode] = useState<'COD' | 'UPI' | 'WALLET'>(
     defaultPayMode
   );
   const [utr, setUtr] = useState('');
   const [screenshotData, setScreenshotData] = useState('');
   const [riderTip, setRiderTip] = useState<number>(0);
   const [deliverySlot, setDeliverySlot] = useState<string>('EXPRESS_15');
-  const [cardHolderName, setCardHolderName] = useState('');
-  const [cardNumber, setCardNumber] = useState('');
-  const [cardExpiry, setCardExpiry] = useState('');
-  const [cardCvv, setCardCvv] = useState('');
   const [isSharePanelOpen, setIsSharePanelOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
 
@@ -178,7 +166,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (availablePayModes.length > 0 && !availablePayModes.includes(paymentMode)) {
       setPaymentMode(availablePayModes[0]);
     }
-  }, [allowCod, allowUpi, allowCardPayment, allowWalletPayment, paymentMode]);
+  }, [allowCod, allowUpi, allowWalletPayment, paymentMode]);
 
   useEffect(() => {
     if (!allowRiderTip && riderTip !== 0) {
@@ -292,20 +280,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   });
   const checkoutUtrCheck =
     utr.trim().length > 0 ? validateUpiUtr(utr, usedUtrs) : null;
-  const hasAnyCardInput =
-    cardHolderName.trim().length > 0 ||
-    cardNumber.trim().length > 0 ||
-    cardExpiry.trim().length > 0 ||
-    cardCvv.trim().length > 0;
-  const cardCheck = hasAnyCardInput
-    ? validatePaymentCard({
-        holderName: cardHolderName,
-        cardNumber,
-        expiry: cardExpiry,
-        cvv: cardCvv,
-      })
-    : null;
-
   const handleApplyCoupon = () => {
     if (!allowCoupons) {
       triggerHaptic('tap');
@@ -933,35 +907,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   📱 UPI
                 </button>
               )}
-              {allowCardPayment && (
-                <button
-                  type="button"
-                  id="pay-card-card"
-                  data-testid="pay-card-btn"
-                  className="btn btn-outline btn-sm"
-                  style={{
-                    flex: 1,
-                    minWidth: '72px',
-                    fontWeight: 900,
-                    background:
-                      paymentMode === 'CARD'
-                        ? 'var(--brand-green-light)'
-                        : 'transparent',
-                    borderColor:
-                      paymentMode === 'CARD'
-                        ? 'var(--brand-green)'
-                        : 'var(--border)',
-                    color:
-                      paymentMode === 'CARD' ? 'var(--brand-green)' : '#111',
-                  }}
-                  onClick={() => {
-                    if (paymentMode !== 'CARD') triggerHaptic('tap');
-                    setPaymentMode('CARD');
-                  }}
-                >
-                  💳 Card
-                </button>
-              )}
               {allowWalletPayment && (
                 <button
                   type="button"
@@ -1103,85 +1048,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   alt="Screenshot Preview"
                 />
               )}
-            </div>
-          </div>
-        )}
-
-        {allowCardPayment && paymentMode === 'CARD' && (
-          <div id="card-details-container" className="card-pay-box" data-testid="card-details-container">
-            <div className="card-pay-head">
-              <strong>💳 Debit / Credit Card</strong>
-              <span className="card-pay-brands">
-                {cardCheck?.valid ? cardCheck.brand : 'VISA • RuPay • Mastercard'}
-              </span>
-            </div>
-            <div className="form-group" style={{ marginBottom: '8px' }}>
-              <label htmlFor="checkout-card-name">Cardholder Name</label>
-              <input
-                type="text"
-                id="checkout-card-name"
-                className="form-input"
-                placeholder="Name printed on card"
-                value={cardHolderName}
-                onChange={(e) => setCardHolderName(e.target.value)}
-              />
-            </div>
-            <div className="form-group" style={{ marginBottom: '8px' }}>
-              <label htmlFor="checkout-card-number">Card Number</label>
-              <input
-                type="text"
-                inputMode="numeric"
-                id="checkout-card-number"
-                className="form-input"
-                placeholder="4111 1111 1111 1111"
-                maxLength={19}
-                value={cardNumber}
-                onChange={(e) => {
-                  const digits = e.target.value.replace(/\D/g, '').slice(0, 16);
-                  const spaced = digits.replace(/(\d{4})(?=\d)/g, '$1 ');
-                  setCardNumber(spaced);
-                }}
-              />
-            </div>
-            <div className="card-pay-row">
-              <div className="form-group" style={{ flex: 1, marginBottom: 0 }}>
-                <label htmlFor="checkout-card-expiry">Expiry (MM/YY)</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  id="checkout-card-expiry"
-                  className="form-input"
-                  placeholder="12/28"
-                  maxLength={5}
-                  value={cardExpiry}
-                  onChange={(e) => {
-                    const raw = e.target.value.replace(/\D/g, '').slice(0, 4);
-                    setCardExpiry(raw.length > 2 ? `${raw.slice(0, 2)}/${raw.slice(2)}` : raw);
-                  }}
-                />
-              </div>
-              <div className="form-group" style={{ flex: 1, marginBottom: 0 }}>
-                <label htmlFor="checkout-card-cvv">CVV</label>
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  id="checkout-card-cvv"
-                  className="form-input"
-                  placeholder="•••"
-                  maxLength={4}
-                  value={cardCvv}
-                  onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                />
-              </div>
-            </div>
-            {cardCheck && !cardCheck.valid && (
-              <div className="utr-security-warning" role="alert" style={{ marginTop: '8px' }}>
-                <i className="fa-solid fa-shield-halved" aria-hidden="true" />{' '}
-                {cardCheck.reason}
-              </div>
-            )}
-            <div className="card-pay-note">
-              🔒 Encrypted check • We only record the last 4 digits (`••••`), never full PAN or CVV.
             </div>
           </div>
         )}
@@ -1345,10 +1211,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
               appliedCouponCode,
               riderTip: effectiveTip,
               deliverySlot: allowScheduledDelivery ? deliverySlot : 'EXPRESS_15',
-              cardHolderName,
-              cardNumber,
-              cardExpiry,
-              cardCvv,
             })
           }
           id="btn-place-order"
