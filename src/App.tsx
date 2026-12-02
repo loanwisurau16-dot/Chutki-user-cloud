@@ -1767,7 +1767,7 @@ export default function App() {
       const min = Number(store?.storeDiscountMinOrder || 0);
       if (pct > 0 && batch.subtotal >= min) storeDiscount += Math.round(batch.subtotal * pct / 100);
     }
-    const freeDelivery = (allowChutkiPlus && isPlusActive) || subtotal >= freeDeliveryMinOrder;
+    const freeDelivery = subtotal >= freeDeliveryMinOrder;
     const deliveryFee = freeDelivery ? 0 : Math.max(0, baseDeliveryCharge);
     const handling = Math.max(0, handlingFee);
     const tip = allowRiderTip ? Math.max(0, Math.min(500, Math.round(Number(payload.riderTip || 0)))) : 0;
@@ -1831,6 +1831,8 @@ export default function App() {
         delivery_longitude: detectedLng ?? customerProfile?.lng ?? null,
         location_link: detectedLocationLink || customerProfile?.locationLink || '',
         delivery_slot: allowScheduledDelivery ? payload.deliverySlot || 'EXPRESS_15' : 'EXPRESS_15',
+        rider_tip: tip,
+        coupon_code: couponDiscount > 0 ? couponCode : '',
         utr: payload.paymentMode === 'UPI' ? utr : '',
         items: safeCart.map(item => ({
           store_id: item.storeId,
@@ -1906,6 +1908,9 @@ export default function App() {
           : `Order placed successfully for ₹${(Number(result.total_paise || expectedPaise) / 100).toFixed(2)} (${orderCount} store order${orderCount === 1 ? '' : 's'}).`,
         'success'
       );
+      if (Number(result.cashback_paise || 0) > 0) {
+        showToast(`₹${(Number(result.cashback_paise) / 100).toFixed(2)} wallet cashback credited.`, 'success');
+      }
       if (payload.screenshotData && payload.paymentMode === 'UPI') {
         showToast('Payment screenshot is not uploaded yet; Admin will verify using your UTR.', 'info');
       }
