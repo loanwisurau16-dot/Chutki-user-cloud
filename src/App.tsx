@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from 'firebase/auth';
 import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
 import { db } from './firebase';
-import { customerLogout, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerSession, getCustomerWallet, type CustomerUser } from './customerApi';
+import { addCustomerFavorite, customerLogout, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerSession, getCustomerWallet, removeCustomerFavorite, updateCustomerProfile, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
   CartItem,
@@ -1247,26 +1247,25 @@ export default function App() {
   );
 
   const toggleFavoriteItem = useCallback(
-    (storeId: string, itemId: string, e?: React.MouseEvent) => {
+    async (storeId: string, itemId: string, e?: React.MouseEvent) => {
       if (e) e.stopPropagation();
       if (!activeUid) return;
       const key = `${storeId}___${itemId}`;
       const currentlyFav = Boolean(customerProfile?.favorites?.[key]);
       triggerHaptic(currentlyFav ? 'tap' : 'favorite');
-
-      void set(
-        ref(db, `customers/${activeUid}/favorites/${key}`),
-        currentlyFav ? null : true
-      )
-        .then(() => {
-          showToast(
-            currentlyFav ? 'Removed from Favorites' : '❤️ Added to Favorites!',
-            'info'
-          );
-        })
-        .catch(() => {
-          showToast('Could not update favorites. Try again.', 'danger');
+      try {
+        if (currentlyFav) await removeCustomerFavorite(itemId);
+        else await addCustomerFavorite(itemId);
+        setCustomerProfile((prev) => {
+          const favorites = { ...(prev?.favorites || {}) };
+          if (currentlyFav) delete favorites[key];
+          else favorites[key] = true;
+          return { ...(prev || {}), favorites };
         });
+        showToast(currentlyFav ? 'Removed from Favorites' : '❤️ Added to Favorites!', 'info');
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not update favorites. Try again.', 'danger');
+      }
     },
     [activeUid, customerProfile?.favorites, showToast]
   );
@@ -1641,7 +1640,7 @@ export default function App() {
   };
 
   // Profile Save
-  const handleSaveProfile = (nameRaw: string, phoneRaw: string, addressRaw: string) => {
+  const handleSaveProfile = async (nameRaw: string, phoneRaw: string, addressRaw: string) => {
     const name = sanitizeInputBounded(nameRaw, 80);
     const phone = phoneRaw.replace(/\D/g, '').slice(0, 10);
     const address = sanitizeInputBounded(addressRaw, 220);
@@ -1657,22 +1656,28 @@ export default function App() {
       showToast('Enter complete delivery address!', 'danger');
       return;
     }
-    const updates: Partial<CustomerProfile> = {
-      name,
-      phone,
-      address,
-      updatedAt: Date.now(),
-    };
-    if (detectedLat && detectedLng) {
-      updates.lat = detectedLat;
-      updates.lng = detectedLng;
-      updates.locationLink = detectedLocationLink;
-    }
-
-    if (currentUser) {
-      void update(ref(db, `customers/${currentUser.uid}`), updates)
-        .then(() => showToast('Profile saved!', 'success'))
-        .catch(() => showToast('Could not save profile. Please retry.', 'danger'));
+    if (!activeUid) return;
+    try {
+      await updateCustomerProfile({
+        name,
+        phone,
+        address,
+        location_link: detectedLocationLink || customerProfile?.locationLink || '',
+        latitude: detectedLat ?? customerProfile?.lat ?? null,
+        longitude: detectedLng ?? customerProfile?.lng ?? null,
+      });
+      setCustomerProfile((prev) => ({
+        ...(prev || {}),
+        name,
+        phone,
+        address,
+        lat: detectedLat ?? prev?.lat ?? null,
+        lng: detectedLng ?? prev?.lng ?? null,
+        locationLink: detectedLocationLink || prev?.locationLink || '',
+      }));
+      showToast('Profile saved!', 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not save profile. Please retry.', 'danger');
     }
   };
 
