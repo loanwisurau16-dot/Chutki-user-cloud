@@ -195,3 +195,36 @@ export async function submitCustomerFeedback(subject: string, message: string): 
 }
 
 export { CLOUDFLARE_API_BASE };
+
+
+export async function requestCustomerVerification(email: string): Promise<{ message: string }> {
+  return cloudflareRequest('/api/auth/customer/resend-verification', {
+    method: 'POST',
+    token: null,
+    body: { email: email.trim().toLowerCase() },
+  });
+}
+
+export async function verifyCustomerEmail(token: string): Promise<{ message: string }> {
+  return cloudflareRequest('/api/auth/customer/verify-email', {
+    method: 'POST',
+    token: null,
+    body: { token },
+  });
+}
+
+export async function requestCustomerPasswordReset(email: string): Promise<{ message: string }> {
+  return cloudflareRequest('/api/auth/forgot-password', {
+    method: 'POST',
+    token: null,
+    body: { email: email.trim().toLowerCase() },
+  });
+}
+
+export async function resetCustomerPassword(token: string, password: string): Promise<{ message: string }> {
+  return cloudflareRequest('/api/auth/customer/reset-password', {
+    method: 'POST',
+    token: null,
+    body: { token, password },
+  });
+}
