@@ -3490,6 +3490,92 @@ if (
     }
 
 
+
+    // CUSTOMER: ACTIVATE CHUTKI PLUS. Debit and membership are committed together.
+    if (url.pathname === "/api/customer/membership/activate" && request.method === "POST") {
+      const authResult=await getAuthUser(request,env);
+      if(authResult.error) return authResult.error;
+      const roleError=checkRole(authResult.user,["customer"]);
+      if(roleError) return roleError;
+      try {
+        const body=await request.json();
+        const amount=Math.round(Number(body.amount_paise));
+        const days=Math.round(Number(body.validity_days));
+        if(!Number.isSafeInteger(amount)||amount<100||amount>1000000||!Number.isInteger(days)||days<1||days>365) return response({success:false,message:"Invalid membership amount or validity"},400);
+        const now=new Date(),nowIso=now.toISOString();
+        const existing=await env.DB.prepare("SELECT expires_at,status FROM customer_memberships WHERE customer_id=? LIMIT 1").bind(authResult.user.id).first();
+        if(existing && String(existing.status).toUpperCase()==="ACTIVE" && Date.parse(existing.expires_at)>Date.now()) return response({success:false,message:"Chutki Plus is already active"},409);
+        const expires=new Date(Date.now()+days*86400000).toISOString();
+        const txId=crypto.randomUUID();
+        const debit=env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?").bind(amount,nowIso,authResult.user.id,amount);
+        const ledger=env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'DEBIT',?,'Chutki Plus membership','CUSTOMER_MEMBERSHIP',?, ?, ? WHERE changes()=1").bind(txId,authResult.user.id,amount,authResult.user.id,authResult.user.id,nowIso);
+        const membership=env.DB.prepare("INSERT INTO customer_memberships(customer_id,plan_code,starts_at,expires_at,status,updated_at) SELECT ?,'CHUTKI_PLUS',?,?, 'ACTIVE',? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET plan_code='CHUTKI_PLUS',starts_at=excluded.starts_at,expires_at=excluded.expires_at,status='ACTIVE',updated_at=excluded.updated_at").bind(authResult.user.id,nowIso,expires,nowIso);
+        const results=await env.DB.batch([debit,ledger,membership]);
+        if(Number(results?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
+        return response({success:true,starts_at:nowIso,expires_at:expires});
+      } catch(error) {
+        return response({success:false,message:"Could not activate Chutki Plus"},500);
+      }
+    }
+
+    // CUSTOMER: ADD A RIDER TIP. Wallet debit, ledger and order amount update are atomic.
+    if (url.pathname === "/api/customer/rider-tip" && request.method === "POST") {
+      const authResult=await getAuthUser(request,env);
+      if(authResult.error) return authResult.error;
+      const roleError=checkRole(authResult.user,["customer"]);
+      if(roleError) return roleError;
+      try {
+        const body=await request.json();
+        const orderId=String(body.order_id||"").trim();
+        const amount=Math.round(Number(body.amount_paise));
+        const payVia=String(body.pay_via||"WALLET").toUpperCase();
+        if(!orderId||!Number.isSafeInteger(amount)||amount<500||amount>50000||!["WALLET","DOORSTEP"].includes(payVia)) return response({success:false,message:"Invalid rider tip"},400);
+        const order=await env.DB.prepare("SELECT id,rider_id,status FROM orders WHERE id=? AND customer_id=? LIMIT 1").bind(orderId,authResult.user.id).first();
+        if(!order||!order.rider_id) return response({success:false,message:"Order or assigned rider not found"},404);
+        if(!["delivered","out_for_delivery","picked_up","in_transit"].includes(String(order.status||"").toLowerCase())) return response({success:false,message:"Tip is available only after rider assignment"},409);
+        const now=new Date().toISOString(),tipId=crypto.randomUUID();
+        const stmts=[];
+        if(payVia==="WALLET") {
+          stmts.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?").bind(amount,now,authResult.user.id,amount));
+          stmts.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'DEBIT',?,'Rider tip','RIDER_TIP',?,?,? WHERE changes()=1").bind(tipId,authResult.user.id,amount,orderId,authResult.user.id,now));
+        }
+        stmts.push(env.DB.prepare("UPDATE orders SET rider_tip_paise=COALESCE(rider_tip_paise,0)+?,total_paise=total_paise+?,updated_at=? WHERE id=? AND customer_id=? AND rider_id IS NOT NULL").bind(amount,amount,now,orderId,authResult.user.id));
+        const results=await env.DB.batch(stmts);
+        if(payVia==="WALLET" && Number(results?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
+        if(Number(results?.[results.length-1]?.meta?.changes||0)!==1) return response({success:false,message:"Order could not be updated"},409);
+        return response({success:true,tip_paise:amount});
+      } catch(error) {
+        return response({success:false,message:"Could not add rider tip"},500);
+      }
+    }
+
+    // CUSTOMER: CANCEL ONLY ELIGIBLE OWN ORDERS. Pickup/dispatch cancellation is Admin-only.
+    if (url.pathname === "/api/orders/cancel" && request.method === "POST") {
+      const authResult=await getAuthUser(request,env);
+      if(authResult.error) return authResult.error;
+      const roleError=checkRole(authResult.user,["customer"]);
+      if(roleError) return roleError;
+      try {
+        const body=await request.json();
+        const ids=Array.isArray(body.order_ids)?[...new Set(body.order_ids.map(x=>String(x).trim()).filter(Boolean))].slice(0,10):[];
+        const reason=String(body.reason||"Ordered by mistake").trim().slice(0,120);
+        if(!ids.length||reason.length<3) return response({success:false,message:"Order IDs and cancellation reason are required"},400);
+        const rows=await env.DB.prepare(`SELECT id,status,cancellation_locked FROM orders WHERE customer_id=? AND id IN (${ids.map(()=>"?").join(",")})`).bind(authResult.user.id,...ids).all();
+        if((rows.results||[]).length!==ids.length) return response({success:false,message:"One or more orders were not found"},404);
+        if((rows.results||[]).some(o=>Number(o.cancellation_locked||0)===1||!["placed","confirmed"].includes(String(o.status||"").toLowerCase()))) return response({success:false,message:"Order is already preparing, picked up or dispatched. Only Admin can cancel now."},409);
+        const now=new Date().toISOString(),stmts=[];
+        for(const row of rows.results||[]) {
+          stmts.push(env.DB.prepare("UPDATE orders SET status='cancelled',cancelled_by='CUSTOMER',cancel_reason=?,updated_at=? WHERE id=? AND customer_id=? AND status IN ('placed','confirmed') AND cancellation_locked=0").bind(reason,now,row.id,authResult.user.id));
+          stmts.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(),row.id,authResult.user.id,row.status,"cancelled",reason,now));
+        }
+        const results=await env.DB.batch(stmts);
+        for(let n=0;n<results.length;n+=2) if(Number(results[n]?.meta?.changes||0)!==1) return response({success:false,message:"Order status changed during cancellation. Refresh and retry."},409);
+        return response({success:true,cancelled_order_ids:ids});
+      } catch(error) {
+        return response({success:false,message:"Could not cancel order"},500);
+      }
+    }
+
     // CUSTOMER: SAVED STORES (D1 only; customer can mutate only own rows).
     if (url.pathname === "/api/customer/saved-stores" && ["GET","POST","DELETE"].includes(request.method)) {
       const authResult=await getAuthUser(request,env);
