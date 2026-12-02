@@ -249,3 +249,8 @@ export async function customerGoogleLogin(idToken: string): Promise<CustomerUser
   setCustomerToken(result.token);
   return { ...result.user, role: 'customer' };
 }
+
+
+export async function getCustomerFeedbacks(): Promise<{ feedback: Array<Record<string, unknown>> }> {
+  return cloudflareRequest('/api/customer/feedback');
+}
