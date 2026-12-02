@@ -79,8 +79,13 @@ export async function customerRegister(input: {
   location_link?: string;
   latitude?: number | null;
   longitude?: number | null;
-}): Promise<CustomerUser> {
-  await cloudflareRequest<{ success: boolean; userId: string }>('/api/auth/register', {
+}): Promise<{ userId: string; emailVerificationRequired: true; message: string }> {
+  const result = await cloudflareRequest<{
+    success: boolean;
+    userId: string;
+    emailVerificationRequired: boolean;
+    message: string;
+  }>('/api/auth/register', {
     method: 'POST',
     token: null,
     body: {
@@ -90,16 +95,14 @@ export async function customerRegister(input: {
       password: input.password,
     },
   });
-  const user = await customerLogin(input.email, input.password);
-  await updateCustomerProfile({
-    name: input.name,
-    phone: input.phone,
-    address: input.address,
-    location_link: input.location_link,
-    latitude: input.latitude,
-    longitude: input.longitude,
-  });
-  return user;
+
+  // Profile data is written only after the user verifies and signs in.
+  // This prevents the app from creating an authenticated session before verification.
+  return {
+    userId: result.userId,
+    emailVerificationRequired: true,
+    message: result.message || 'Check your email to verify your Chutki account.',
+  };
 }
 
 export async function getCustomerSession(): Promise<CustomerUser | null> {
