@@ -1088,215 +1088,116 @@ if (
   }
 }
 
-// CUSTOMER: CREATE ORDER
-if (
-  url.pathname === "/api/orders" &&
-  request.method === "POST"
-) {
+// CUSTOMER: SERVER-AUTHORITATIVE, MULTI-STORE CHECKOUT.
+if (url.pathname === "/api/orders" && request.method === "POST") {
   const authResult = await getAuthUser(request, env);
   if (authResult.error) return authResult.error;
-
   const roleError = checkRole(authResult.user, ["customer"]);
   if (roleError) return roleError;
-
   try {
     const body = await request.json();
+    const key = String(body.idempotency_key || "").trim();
+    const method = String(body.payment_method || "").toUpperCase();
+    const address = String(body.address || "").trim().slice(0,500);
+    const phone = String(body.phone || "").replace(/\D/g,"").slice(-10);
+    const lat = body.delivery_latitude == null ? null : Number(body.delivery_latitude);
+    const lng = body.delivery_longitude == null ? null : Number(body.delivery_longitude);
+    const slot = String(body.delivery_slot || "EXPRESS_15").slice(0,60);
+    const expected = Number(body.expected_total_paise);
+    if (!/^[A-Za-z0-9_-]{16,100}$/.test(key)) return response({success:false,message:"Checkout session expired. Please retry."},400);
+    if (!["COD","UPI","WALLET"].includes(method)) return response({success:false,message:"Card payments are not connected yet. Choose COD, UPI or Wallet."},400);
+    if (address.length<6 || !/^[6-9][0-9]{9}$/.test(phone)) return response({success:false,message:"Valid delivery address and 10-digit mobile number are required."},400);
+    if ((lat!==null&&(!Number.isFinite(lat)||lat < -90||lat>90))||(lng!==null&&(!Number.isFinite(lng)||lng < -180||lng>180))||((lat===null)!==(lng===null))) return response({success:false,message:"Invalid delivery location."},400);
+    if (!Array.isArray(body.items)||body.items.length<1||body.items.length>60) return response({success:false,message:"Cart must contain between 1 and 60 items."},400);
+    if (!Number.isSafeInteger(expected)||expected<1) return response({success:false,message:"Invalid checkout total. Refresh the cart."},400);
 
-    const storeId = String(body.store_id || "").trim();
-    const items = body.items;
-    const deliveryLatitude = Number(body.delivery_latitude);
-    const deliveryLongitude = Number(body.delivery_longitude);
-
-    if (
-      !storeId ||
-      !Array.isArray(items) ||
-      items.length === 0 ||
-      items.length > 30
-    ) {
-      return response({
-        success: false,
-        message: "Valid store ID and order items required"
-      }, 400);
-    }
-if (
-  !Number.isFinite(deliveryLatitude) ||
-  !Number.isFinite(deliveryLongitude) ||
-  deliveryLatitude < -90 ||
-  deliveryLatitude > 90 ||
-  deliveryLongitude < -180 ||
-  deliveryLongitude > 180
-) {
-  return response({
-    success: false,
-    message: "Valid delivery location is required"
-  }, 400);
-}
-
-    // Verify active store
-    const store = await env.DB.prepare(`
-      SELECT id FROM stores
-      WHERE id = ? AND status = 'active'
-      LIMIT 1
-    `).bind(storeId).first();
-
-    if (!store) {
-      return response({
-        success: false,
-        message: "Store not found or inactive"
-      }, 404);
+    const prior=await env.DB.prepare("SELECT id,total_paise,payment_method FROM customer_checkout_requests WHERE customer_id=? AND idempotency_key=? LIMIT 1").bind(authResult.user.id,key).first();
+    if(prior){
+      const orders=await env.DB.prepare("SELECT o.id,o.store_id,s.name AS store_name,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at FROM orders o LEFT JOIN stores s ON s.id=o.store_id WHERE o.checkout_request_id=? ORDER BY o.created_at,o.store_id").bind(prior.id).all();
+      return response({success:true,idempotent:true,checkout_id:prior.id,total_paise:prior.total_paise,payment_method:prior.payment_method,orders:orders.results||[]});
     }
 
-    // Combine duplicate product IDs
-    const quantities = new Map();
-
-    for (const item of items) {
-      const productId = String(item.product_id || "").trim();
-      const quantity = Number(item.quantity);
-
-      if (
-        !productId ||
-        !Number.isInteger(quantity) ||
-        quantity < 1 ||
-        quantity > 100
-      ) {
-        return response({
-          success: false,
-          message: "Invalid product ID or quantity"
-        }, 400);
-      }
-
-      quantities.set(
-        productId,
-        (quantities.get(productId) || 0) + quantity
-      );
+    const map=new Map();
+    for(const raw of body.items){
+      const storeId=String(raw.store_id||"").trim(), productId=String(raw.product_id||"").trim(), qty=Number(raw.quantity);
+      if(!storeId||!productId||!Number.isInteger(qty)||qty<1||qty>100) return response({success:false,message:"Cart contains an invalid product or quantity."},400);
+      const k=storeId+"::"+productId, total=(map.get(k)||0)+qty;
+      if(total>100) return response({success:false,message:"Maximum 100 units per product."},400);
+      map.set(k,total);
     }
+    const items=Array.from(map.entries()).map(([k,quantity])=>{const [store_id,product_id]=k.split("::");return {store_id,product_id,quantity};});
+    const storeIds=[...new Set(items.map(x=>x.store_id))];
+    if(storeIds.length>10) return response({success:false,message:"Maximum 10 stores per checkout."},400);
 
-    const orderItems = [];
-    let subtotalPaise = 0;
+    const storeRows=await env.DB.prepare("SELECT id,name,is_open FROM stores WHERE id IN ("+storeIds.map(()=>"?").join(",")+") AND status='active' AND approved=1 AND suspended=0").bind(...storeIds).all();
+    if((storeRows.results||[]).length!==storeIds.length || (storeRows.results||[]).some(s=>Number(s.is_open)!==1)) return response({success:false,message:"One or more stores are not approved or currently open."},409);
 
-    // Read trusted prices from database
-    for (const [productId, quantity] of quantities) {
-      const product = await env.DB.prepare(`
-        SELECT id, name, price_paise, stock
-        FROM products
-        WHERE id = ?
-          AND store_id = ?
-          AND active = 1
-        LIMIT 1
-      `).bind(productId, storeId).first();
-
-      if (!product) {
-        return response({
-          success: false,
-          message: "Product not found or inactive",
-          productId
-        }, 404);
-      }
-
-      if (product.stock < quantity) {
-        return response({
-          success: false,
-          message: "Insufficient product stock",
-          product: product.name,
-          availableStock: product.stock
-        }, 409);
-      }
-
-      const lineTotal = product.price_paise * quantity;
-
-      if (!Number.isSafeInteger(lineTotal)) {
-        return response({
-          success: false,
-          message: "Invalid product price"
-        }, 400);
-      }
-
-      subtotalPaise += lineTotal;
-
-      orderItems.push({
-        productId: product.id,
-        name: product.name,
-        quantity,
-        unitPrice: product.price_paise
-      });
+    const priced=[];
+    for(const item of items){
+      const p=await env.DB.prepare("SELECT id,store_id,name,price_paise,stock FROM products WHERE id=? AND store_id=? AND active=1 AND available=1 AND admin_approved=1 AND lower(COALESCE(approval_status,''))='approved' LIMIT 1").bind(item.product_id,item.store_id).first();
+      if(!p) return response({success:false,message:"A product is no longer approved or available.",product_id:item.product_id},409);
+      if(Number(p.stock)<item.quantity) return response({success:false,message:"Insufficient stock for "+p.name,available_stock:Number(p.stock)},409);
+      const line=Number(p.price_paise)*item.quantity;
+      if(!Number.isSafeInteger(line)||line<0) return response({success:false,message:"Invalid product price."},409);
+      priced.push({...item,name:p.name,unit_price_paise:Number(p.price_paise),line_total_paise:line});
     }
+    const subtotals=new Map(); let totalPaise=0;
+    for(const item of priced){subtotals.set(item.store_id,(subtotals.get(item.store_id)||0)+item.line_total_paise);totalPaise+=item.line_total_paise;}
+    if(!Number.isSafeInteger(totalPaise)||totalPaise<1) return response({success:false,message:"Order total is invalid."},400);
+    // Admin delivery-fee/discount/tip/cashback settings are not yet in D1. Never silently charge a different amount.
+    if(expected!==totalPaise) return response({success:false,code:"CHECKOUT_PRICE_MISMATCH",message:"Cloudflare checkout pricing does not match the cart. Your order was NOT placed. Delivery fee and discount settings must be synced by Admin first.",server_total_paise:totalPaise},409);
 
-    if (!Number.isSafeInteger(subtotalPaise)) {
-      return response({
-        success: false,
-        message: "Order total is invalid"
-      }, 400);
-    }
+    const utr=String(body.utr||"").replace(/\s/g,"").slice(0,40);
+    if(method==="UPI"&&!/^[0-9]{12}$/.test(utr)) return response({success:false,message:"Enter a valid 12-digit UPI UTR."},400);
+    if(method!=="UPI"&&utr) return response({success:false,message:"UTR is only accepted for UPI orders."},400);
 
-    // Delivery fee: temporarily zero
-    const deliveryFeePaise = 0;
-    const totalPaise = subtotalPaise + deliveryFeePaise;
+    const checkoutId=crypto.randomUUID(), now=new Date().toISOString();
+    const payStatus=method==="WALLET"?"paid":method==="UPI"?"pending_verification":"pending";
+    const storeMarks=storeIds.map(()=>"?").join(",");
+    const productGuard=priced.map(()=>"(id=? AND store_id=? AND stock>=?)").join(" OR ");
+    const guardParams=[checkoutId,authResult.user.id,key,method.toLowerCase(),method==="UPI"?utr:"",totalPaise,now,...storeIds,storeIds.length];
+    for(const item of priced) guardParams.push(item.product_id,item.store_id,item.quantity);
+    guardParams.push(priced.length);
+    if(method==="WALLET") guardParams.push(authResult.user.id,totalPaise);
+    if(method==="UPI") guardParams.push(utr);
+    const guardSql="INSERT INTO customer_checkout_requests(id,customer_id,idempotency_key,payment_method,transaction_id,total_paise,created_at) SELECT ?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM stores WHERE id IN ("+storeMarks+") AND status='active' AND approved=1 AND suspended=0 AND is_open=1)=? AND (SELECT COUNT(*) FROM products WHERE active=1 AND available=1 AND admin_approved=1 AND lower(COALESCE(approval_status,''))='approved' AND ("+productGuard+"))=?"+
+      (method==="WALLET"?" AND EXISTS(SELECT 1 FROM wallet_accounts WHERE customer_id=? AND balance_paise>=?)":"")+
+      (method==="UPI"?" AND NOT EXISTS(SELECT 1 FROM orders WHERE transaction_id=? AND payment_method='upi')":"");
 
-    const orderId = crypto.randomUUID();
-    const now = new Date().toISOString();
-
-    const statements = [];
-
-    statements.push(env.DB.prepare(`
-      INSERT INTO orders (
-        id, customer_id, store_id, rider_id,
-        status, subtotal_paise, delivery_fee_paise,
-        total_paise, payment_status, payment_method,
-        pickup_code_hash, delivery_latitude, delivery_longitude, created_at, updated_at
-      )
-      VALUES (?, ?, ?, NULL, 'pending', ?, ?, ?, 'pending', NULL, NULL, ?, ?, ?, ?)
-    `).bind(
-      orderId,
-      authResult.user.id,
-      storeId,
-      subtotalPaise,
-      deliveryFeePaise,
-      totalPaise,
-      deliveryLatitude,
-      deliveryLongitude,
-      now,
-      now
-    ));
-
-    for (const item of orderItems) {
-      statements.push(env.DB.prepare(`
-        INSERT INTO order_items (
-          id, order_id, product_id,
-          product_name, quantity, unit_price_paise
-        )
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).bind(
-        crypto.randomUUID(),
-        orderId,
-        item.productId,
-        item.name,
-        item.quantity,
-        item.unitPrice
+    const statements=[env.DB.prepare(guardSql).bind(...guardParams)];
+    for(const storeId of storeIds){
+      const orderId=crypto.randomUUID(), subtotal=subtotals.get(storeId)||0;
+      statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,created_at,updated_at,transaction_id,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot) SELECT ?,?,?, 'pending', ?,0,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(
+        orderId,authResult.user.id,storeId,subtotal,subtotal,payStatus,method.toLowerCase(),lat,lng,now,now,method==="UPI"?utr:"",checkoutId,checkoutId,address,phone,slot,checkoutId,authResult.user.id
       ));
-    }
-
-    // Save order and all items in one D1 batch
-    await env.DB.batch(statements);
-
-    return response({
-      success: true,
-      message: "Order created successfully",
-      order: {
-        id: orderId,
-        status: "pending",
-        subtotal_paise: subtotalPaise,
-        delivery_fee_paise: deliveryFeePaise,
-        total_paise: totalPaise,
-        payment_status: "pending",
-        items: orderItems
+      for(const item of priced.filter(x=>x.store_id===storeId)){
+        statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND checkout_request_id=?)").bind(crypto.randomUUID(),orderId,item.product_id,item.name,item.quantity,item.unit_price_paise,orderId,checkoutId));
+        statements.push(env.DB.prepare("UPDATE products SET stock=stock-?,updated_at=? WHERE id=? AND store_id=? AND stock>=? AND EXISTS(SELECT 1 FROM orders WHERE id=? AND checkout_request_id=?)").bind(item.quantity,now,item.product_id,storeId,item.quantity,orderId,checkoutId));
       }
-    }, 201);
+      statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,?,?,NULL,'pending','Customer checkout created',? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND checkout_request_id=?)").bind(crypto.randomUUID(),orderId,authResult.user.id,now,orderId,checkoutId));
+    }
+    if(method==="WALLET"){
+      statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=? AND EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(totalPaise,now,authResult.user.id,totalPaise,checkoutId,authResult.user.id));
+      statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'DEBIT',?,'Paid for Chutki multi-store order','ORDER',?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(crypto.randomUUID(),authResult.user.id,totalPaise,checkoutId,authResult.user.id,now,checkoutId,authResult.user.id));
+    }
+    statements.push(env.DB.prepare("UPDATE users SET phone=? WHERE id=? AND role='customer'").bind(phone,authResult.user.id));
+    statements.push(env.DB.prepare("INSERT INTO customer_profiles(customer_id,address,location_link,updated_at) VALUES(?,?,?,?) ON CONFLICT(customer_id) DO UPDATE SET address=excluded.address,location_link=excluded.location_link,updated_at=excluded.updated_at").bind(authResult.user.id,address,String(body.location_link||"").slice(0,500),now));
 
-  } catch (error) {
-    return response({
-      success: false,
-      message: "Order creation failed"
-    }, 500);
+    const results=await env.DB.batch(statements);
+    if(Number(results[0]?.meta?.changes||0)!==1){
+      if(method==="UPI"){
+        const duplicate=await env.DB.prepare("SELECT id FROM orders WHERE transaction_id=? AND payment_method='upi' LIMIT 1").bind(utr).first();
+        if(duplicate) return response({success:false,message:"This UPI UTR has already been used."},409);
+      }
+      if(method==="WALLET") return response({success:false,message:"Insufficient wallet balance or stock changed. Refresh and retry."},409);
+      return response({success:false,message:"Store availability or product stock changed. Refresh and retry."},409);
+    }
+    const created=await env.DB.prepare("SELECT o.id,o.store_id,s.name AS store_name,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.transaction_id,o.created_at FROM orders o LEFT JOIN stores s ON s.id=o.store_id WHERE o.checkout_request_id=? ORDER BY o.created_at,o.store_id").bind(checkoutId).all();
+    return response({success:true,message:"Order placed successfully.",checkout_id:checkoutId,batch_group_id:checkoutId,total_paise:totalPaise,payment_method:method.toLowerCase(),payment_status:payStatus,pricing:{subtotal_paise:totalPaise,delivery_fee_paise:0,discount_paise:0},orders:created.results||[],note:method==="UPI"?"UPI is pending manual Admin verification.":method==="WALLET"?"Wallet debit completed atomically.":"Cash on delivery selected."},201);
+  } catch(error) {
+    const msg=String(error?.message||"");
+    if(msg.toLowerCase().includes("unique")) return response({success:false,message:"This checkout or UPI transaction was already submitted. Refresh order history."},409);
+    return response({success:false,message:"Order creation failed. Please retry."},500);
   }
 }
 
