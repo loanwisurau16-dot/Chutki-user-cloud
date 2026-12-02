@@ -3022,8 +3022,8 @@ export default function App() {
           baseDeliveryCharge={baseDeliveryCharge}
           freeDeliveryMinOrder={freeDeliveryMinOrder}
           handlingFee={handlingFee}
-          isPlusActive={isPlusActive}
-          allowChutkiPlus={allowChutkiPlus}
+          isPlusActive={false}
+          allowChutkiPlus={false}
           plusPlanPrice={plusPlanPrice}
           allowCashback={allowCashback}
           cashbackPercent={cashbackPercent}
@@ -3033,7 +3033,7 @@ export default function App() {
           customDeliverySlots={customDeliverySlots}
           allowCod={allowCod}
           allowUpi={allowUpi}
-          allowCardPayment={allowCardPayment}
+          allowCardPayment={false}
           allowWalletPayment={allowWalletPayment}
           allowCoupons={allowCoupons}
           cmsCouponCode={cmsCouponCode}
