@@ -888,36 +888,36 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     const address = String(body.address || "").trim();
     const latitude = Number(body.latitude);
     const longitude = Number(body.longitude);
+    const phone = String(body.phone || "").replace(/\\D/g, "").slice(-10);
+    const cuisine = String(body.cuisine || "").trim().slice(0, 100);
+    const upiId = String(body.upi_id || "").trim().slice(0, 100);
+    const hours = String(body.hours || "").trim().slice(0, 100);
+    const imageUrl = String(body.image_url || "").trim().slice(0, 1000);
+    const locationLink = String(body.location_link || "").trim().slice(0, 1000);
 
     if (!name || !address || name.length > 150 || address.length > 500) {
-      return response({
-        success: false,
-        message: "Valid store name and address required"
-      }, 400);
+      return response({ success: false, message: "Valid store name and address required" }, 400);
     }
-
-    if (
-      !Number.isFinite(latitude) ||
-      !Number.isFinite(longitude) ||
-      latitude < -90 || latitude > 90 ||
-      longitude < -180 || longitude > 180
-    ) {
-      return response({
-        success: false,
-        message: "Valid latitude and longitude required"
-      }, 400);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      return response({ success: false, message: "Valid latitude and longitude required" }, 400);
+    }
+    if (phone && !/^[6-9]\\d{9}$/.test(phone)) {
+      return response({ success: false, message: "Enter a valid 10-digit Indian mobile number" }, 400);
+    }
+    if (upiId && !/^[A-Za-z0-9._-]{2,64}@[A-Za-z0-9.-]{2,64}$/.test(upiId)) {
+      return response({ success: false, message: "Enter a valid UPI ID" }, 400);
     }
 
     const result = await env.DB.prepare(`
       UPDATE stores
-      SET name = ?, address = ?, latitude = ?, longitude = ?
-      WHERE owner_id = ?
+      SET name=?, address=?, latitude=?, longitude=?, phone=?, cuisine=?,
+          upi_id=?, hours=?, image_url=?, location_link=?, updated_at=?
+      WHERE owner_id=?
     `).bind(
-      name,
-      address,
-      latitude,
-      longitude,
-      authResult.user.id
+      name, address, latitude, longitude, phone || null, cuisine || null,
+      upiId || null, hours || null, imageUrl || null, locationLink || null,
+      new Date().toISOString(), authResult.user.id
     ).run();
 
     if (result.meta.changes === 0) {
@@ -939,6 +939,58 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     }, 500);
   }
 }
+// STORE: TOGGLE OWN STORE OPEN/CLOSED. Approval and suspension remain Admin controlled.
+if (url.pathname === "/api/store/open-status" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    if (typeof body.is_open !== "boolean") {
+      return response({ success: false, message: "is_open must be true or false" }, 400);
+    }
+    const store = await env.DB.prepare("SELECT id,approved,suspended,status FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    if (Number(store.approved) !== 1 || Number(store.suspended) === 1 || String(store.status).toLowerCase() !== "active") {
+      return response({ success: false, message: "Only an active, approved store can change open status" }, 403);
+    }
+    await env.DB.prepare("UPDATE stores SET is_open=?,updated_at=? WHERE id=?").bind(body.is_open ? 1 : 0, new Date().toISOString(), store.id).run();
+    return response({ success: true, is_open: body.is_open });
+  } catch (error) {
+    return response({ success: false, message: "Could not update store availability" }, 500);
+  }
+}
+
+// STORE: REJECT AN ORDER BEFORE PICKUP ONLY. After pickup, cancellation is Admin-only.
+if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const orderId = String(body.order_id || "").trim();
+    const reason = String(body.reason || "").trim().slice(0, 500);
+    if (!orderId || reason.length < 3) return response({ success: false, message: "Order ID and rejection reason are required" }, 400);
+    const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    const order = await env.DB.prepare("SELECT status,cancellation_locked FROM orders WHERE id=? AND store_id=? LIMIT 1").bind(orderId, store.id).first();
+    if (!order) return response({ success: false, message: "Order not found" }, 404);
+    const status = String(order.status || "").toLowerCase();
+    if (Number(order.cancellation_locked) === 1 || !["placed", "confirmed", "preparing"].includes(status)) {
+      return response({ success: false, message: "This order can no longer be rejected by the store; contact Admin" }, 409);
+    }
+    const now = new Date().toISOString();
+    const update = await env.DB.prepare("UPDATE orders SET status='cancelled',cancelled_by='store',cancel_reason=?,updated_at=? WHERE id=? AND store_id=? AND status=? AND cancellation_locked=0").bind(reason, now, orderId, store.id, order.status).run();
+    if (Number(update?.meta?.changes || 0) !== 1) return response({ success: false, message: "Order changed. Refresh and retry." }, 409);
+    await env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(), orderId, authResult.user.id, order.status, "cancelled", reason, now).run();
+    return response({ success: true, order_id: orderId, status: "cancelled" });
+  } catch (error) {
+    return response({ success: false, message: "Could not reject order" }, 500);
+  }
+}
+
 // STORE: PRODUCT MANAGEMENT
 const productPath = url.pathname;
 const productPrefix = "/api/store/products";
