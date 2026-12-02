@@ -1,15 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import {
-  GoogleAuthProvider,
-  createUserWithEmailAndPassword,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithCredential,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-} from 'firebase/auth';
-import { get, push, ref, runTransaction, set } from 'firebase/database';
-import { auth, db } from '../firebase';
+import { customerGoogleLogin, customerLogin, customerRegister, type CustomerUser } from '../customerApi';
 import { isValidIndianMobile } from '../utils/bazarLogic';
 import {
   evaluatePasswordStrength,
@@ -60,6 +50,7 @@ interface AuthScreenProps {
   detectedLat: number | null;
   detectedLng: number | null;
   detectedLocationLink: string;
+  onAuthenticated: (user: CustomerUser) => void;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
@@ -72,6 +63,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   detectedLat,
   detectedLng,
   detectedLocationLink,
+  onAuthenticated,
 }) => {
   const [authTab, setAuthTab] = useState<'login' | 'signup'>('login');
   const [authError, setAuthError] = useState('');
@@ -120,54 +112,35 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setAuthError(`Too many failed attempts. Try again in ${remaining}s.`);
       return;
     }
-
     const email = sanitizeInputBounded(loginEmail, 120);
     if (!email || !loginPassword) {
       setAuthError('Enter your email and password.');
       return;
     }
-
     setIsSubmitting(true);
     try {
-      await signInWithEmailAndPassword(auth, email, loginPassword);
+      const user = await customerLogin(email, loginPassword);
       const reset = recordAuthAttemptState(authGuard, true);
       setAuthGuard(reset);
       saveAuthGuard(reset);
+      onAuthenticated(user);
+      triggerHaptic('success');
+      showToast(`Welcome back, ${user.name || 'Customer'}!`, 'success');
     } catch (err) {
       const nextGuard = recordAuthAttemptState(authGuard, false);
       setAuthGuard(nextGuard);
       saveAuthGuard(nextGuard);
       const nextLock = getAuthLockoutRemainingSec(nextGuard);
-      if (nextLock > 0) {
-        setAuthError(
-          `Account login temporarily locked for ${nextLock}s after repeated failed attempts.`
-        );
-      } else {
-        setAuthError(mapAuthErrorSafe(err, 'login'));
-      }
+      setAuthError(nextLock > 0
+        ? `Account login temporarily locked for ${nextLock}s after repeated failed attempts.`
+        : mapAuthErrorSafe(err, 'login'));
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleForgotPassword = async () => {
-    setAuthError('');
-    const email = sanitizeInputBounded(loginEmail, 120);
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setAuthError('Enter your registered email address first, then tap Forgot Password.');
-      return;
-    }
-    setIsSubmitting(true);
-    try {
-      await sendPasswordResetEmail(auth, email);
-      triggerHaptic('success');
-      showToast(`📧 Password reset link sent to ${email}! Check inbox/spam.`, 'success');
-    } catch (err) {
-      triggerHaptic('error');
-      setAuthError(mapAuthErrorSafe(err, 'login'));
-    } finally {
-      setIsSubmitting(false);
-    }
+    setAuthError('Customer email password reset is not enabled yet. Please contact Chutki support.');
   };
 
   const handleDetectSignupGPS = () => {
@@ -213,95 +186,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     const address = sanitizeInputBounded(signupAddress, 200);
     const refCodeInput = sanitizeInputBounded(signupReferral.toUpperCase(), 16);
 
-    if (name.length < 2) {
-      setAuthError('Enter your full name.');
-      return;
-    }
-    if (!isValidIndianMobile(phone)) {
-      setAuthError('Enter valid 10-digit mobile number!');
-      return;
-    }
-    if (address.length < 5) {
-      setAuthError('Enter complete delivery address!');
-      return;
-    }
-    if (refCodeInput && !/^GB[A-Z0-9]{4,10}$/.test(refCodeInput)) {
-      setAuthError('Invalid referral code format (e.g. GB123456).');
-      return;
-    }
+    if (name.length < 2) return setAuthError('Enter your full name.');
+    if (!isValidIndianMobile(phone)) return setAuthError('Enter valid 10-digit mobile number!');
+    if (address.length < 5) return setAuthError('Enter complete delivery address!');
+    if (refCodeInput) return setAuthError('Referral rewards are temporarily unavailable during the Cloudflare migration.');
     const pwdCheck = evaluatePasswordStrength(signupPassword);
-    if (!pwdCheck.valid) {
-      setAuthError(pwdCheck.reason || 'Choose a stronger password.');
-      return;
-    }
+    if (!pwdCheck.valid) return setAuthError(pwdCheck.reason || 'Choose a stronger password.');
 
     setIsSubmitting(true);
     try {
-      const cred = await createUserWithEmailAndPassword(auth, email, signupPassword);
-      const newUid = cred.user.uid;
-      const myRefCode = 'GB' + newUid.slice(0, 6).toUpperCase();
-      let initialWallet = 0;
-
-      if (refCodeInput && refCodeInput !== myRefCode && allowReferrals) {
-        try {
-          const allCustSnap = await get(ref(db, 'customers'));
-          const allCust = (allCustSnap.val() || {}) as Record<string, { referralCode?: string }>;
-          const referrerEntry = Object.entries(allCust).find(
-            ([uid, c]) =>
-              uid !== newUid &&
-              (c.referralCode || 'GB' + uid.slice(0, 6).toUpperCase()) === refCodeInput
-          );
-          if (referrerEntry) {
-            const [refUid] = referrerEntry;
-            initialWallet = refereeBonus;
-            if (referrerBonus > 0) {
-              await runTransaction(ref(db, `customers/${refUid}/walletBalance`), (bal) =>
-                Number(bal || 0) + referrerBonus
-              );
-              await push(ref(db, `walletTransactions/${refUid}`), {
-                type: 'CREDIT',
-                amount: referrerBonus,
-                note: `Referral bonus for inviting ${name}`,
-                createdAt: Date.now(),
-              });
-            }
-          }
-        } catch {
-          // Ignore referral lookup failure
-        }
-      }
-
-      await set(ref(db, 'customers/' + newUid), {
-        name,
-        email,
-        phone,
-        address,
-        lat: detectedLat || null,
-        lng: detectedLng || null,
-        locationLink: detectedLocationLink || '',
-        referralCode: myRefCode,
-        referredBy: refCodeInput && refCodeInput !== myRefCode ? refCodeInput : '',
-        walletBalance: initialWallet,
-        blocked: false,
-        createdAt: Date.now(),
+      const user = await customerRegister({
+        name, email, phone, password: signupPassword, address,
+        location_link: detectedLocationLink || '',
+        latitude: detectedLat, longitude: detectedLng,
       });
-
-      if (initialWallet > 0) {
-        await push(ref(db, `walletTransactions/${newUid}`), {
-          type: 'CREDIT',
-          amount: initialWallet,
-          note: `Welcome Referral Bonus (${refCodeInput})`,
-          createdAt: Date.now(),
-        });
-      }
-
-      try {
-        await sendEmailVerification(cred.user);
-        triggerHaptic('success');
-        showToast('📧 Verification link sent to your email inbox!', 'success');
-      } catch {
-        showToast('Account created! Tap Resend Email to verify your inbox.', 'info');
-      }
+      onAuthenticated(user);
+      triggerHaptic('success');
+      showToast('Chutki account created successfully!', 'success');
     } catch (err) {
       setAuthError(mapAuthErrorSafe(err, 'signup'));
     } finally {
@@ -362,35 +263,34 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           await set(custRef, {
             name: fallbackName,
             email: sanitizeInputBounded(user.email || '', 120),
-            phone: sanitizeInputBounded((user.phoneNumber || '').replace(/\D/g, '').slice(-10), 10),
-            address: sanitizeInputBounded(signupAddress || '', 200),
-            lat: detectedLat || null,
-            lng: detectedLng || null,
-            locationLink: detectedLocationLink || '',
-            referralCode: myRefCode,
-            referredBy: '',
-            walletBalance: 0,
-            blocked: false,
-            createdAt: Date.now(),
-          });
-        }
-
-        triggerHaptic('success');
-        showToast(`👋 Welcome ${user.displayName || 'back'}!`, 'success');
+            phone: sanitizeInputBounded((user.phoneNumber || '').replace(/\D/g, '  const handleGoogleSignIn = async () => {
+    setAuthError('');
+    triggerHaptic('tap');
+    setIsSubmitting(true);
+    try {
+      const isNativeApk =
+        (typeof (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor !== 'undefined' &&
+          Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.())) ||
+        window.location.protocol === 'capacitor:';
+      if (!isNativeApk) {
+        throw new Error('Google sign-in is currently available in the Android app only. Use email and password on web.');
       }
+      const { GoogleAuth } = await import('@codetrix-studio/capacitor-google-auth');
+      GoogleAuth.initialize({
+        clientId: GOOGLE_WEB_CLIENT_ID,
+        scopes: ['profile', 'email'],
+        grantOfflineAccess: true,
+      });
+      const googleUser = await GoogleAuth.signIn();
+      const idToken = googleUser?.authentication?.idToken;
+      if (!idToken) throw new Error('Google token receive nahi hua. Dobara koshish karein.');
+      const user = await customerGoogleLogin(idToken);
+      onAuthenticated(user);
+      triggerHaptic('success');
+      showToast(`Welcome, ${user.name || 'Customer'}!`, 'success');
     } catch (err: unknown) {
       triggerHaptic('error');
-      const errStr = String(err instanceof Error ? err.message : err || '');
-
-      if (errStr.includes('10') || errStr.includes('DEVELOPER_ERROR')) {
-        setAuthError(
-          'Firebase Console me SHA-1 fingerprint add karein (Error 10), ya upar Email & Password se login karein.'
-        );
-      } else if (errStr.includes('popup-closed')) {
-        setAuthError('Google sign-in popup band kar diya gaya tha.');
-      } else {
-        setAuthError(mapAuthErrorSafe(err, 'google'));
-      }
+      setAuthError(err instanceof Error ? err.message : mapAuthErrorSafe(err, 'google'));
     } finally {
       setIsSubmitting(false);
     }
