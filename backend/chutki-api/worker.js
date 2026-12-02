@@ -3315,18 +3315,23 @@ if (
         }
         if(type==="DEPOSIT" && !/^[A-Za-z0-9]{8,40}$/.test(utr)) return response({success:false,message:"Enter a valid UTR/reference number"},400);
         if(type==="WITHDRAWAL" && !/^[A-Za-z0-9._-]{2,64}@[A-Za-z0-9.-]{2,64}$/.test(payoutUpiId)) return response({success:false,message:"Enter a valid UPI ID for withdrawal"},400);
-        if(type==="WITHDRAWAL") {
-          const account=await env.DB.prepare("SELECT COALESCE((SELECT balance_paise FROM wallet_accounts WHERE customer_id=?),0)-COALESCE((SELECT SUM(amount_paise) FROM wallet_requests WHERE customer_id=? AND type='WITHDRAWAL' AND status='PENDING'),0) AS available_paise").bind(authResult.user.id,authResult.user.id).first();
-          if(Number(account?.available_paise||0)<amount) return response({success:false,message:"Insufficient available wallet balance after pending withdrawals"},409);
-        }
         if(type==="DEPOSIT") {
-          const duplicate=await env.DB.prepare("SELECT id FROM wallet_requests WHERE lower(utr)=lower(?) AND status IN ('PENDING','APPROVED') LIMIT 1").bind(utr).first();
+          const duplicate=await env.DB.prepare("SELECT id FROM wallet_requests WHERE lower(utr)=lower(?) AND type='DEPOSIT' AND status IN ('PENDING','APPROVED') LIMIT 1").bind(utr).first();
           if(duplicate) return response({success:false,message:"This UTR has already been submitted"},409);
         }
         const id=crypto.randomUUID();
-        await env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,payout_upi_id,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id,authResult.user.id,type,amount,type==="DEPOSIT"?utr:"",type==="WITHDRAWAL"?payoutUpiId:"").run();
+        let result;
+        if(type==="WITHDRAWAL") {
+          // Reserve against all pending withdrawals in the same SQL statement.
+          // Concurrent requests cannot both spend the same available balance.
+          result=await env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,payout_upi_id,status,created_at,updated_at) SELECT ?,?,'WITHDRAWAL',?,'',?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP WHERE COALESCE((SELECT balance_paise FROM wallet_accounts WHERE customer_id=?),0)-COALESCE((SELECT SUM(amount_paise) FROM wallet_requests WHERE customer_id=? AND type='WITHDRAWAL' AND status='PENDING'),0)>=?").bind(id,authResult.user.id,amount,payoutUpiId,authResult.user.id,authResult.user.id,amount).run();
+        } else {
+          result=await env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,payout_upi_id,status,created_at,updated_at) VALUES(?,?,'DEPOSIT',?,?,'','PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id,authResult.user.id,amount,utr).run();
+        }
+        if(Number(result?.meta?.changes||0)!==1) return response({success:false,message:"Insufficient available wallet balance after pending withdrawals"},409);
         return response({success:true,requestId:id,status:"PENDING"},201);
       } catch (error) {
+        if(String(error?.message||"").toLowerCase().includes("unique")) return response({success:false,message:"This UTR has already been submitted"},409);
         return response({success:false,message:"Could not submit wallet request"},500);
       }
     }
