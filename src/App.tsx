@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from 'firebase/auth';
 import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
 import { db } from './firebase';
-import { customerLogout, getCustomerCatalog, getCustomerSession, type CustomerUser } from './customerApi';
+import { customerLogout, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerSession, getCustomerWallet, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
   CartItem,
@@ -692,66 +692,137 @@ export default function App() {
 
     const unsubs: Array<() => void> = [];
 
-    unsubs.push(
-      onValue(ref(db, `customers/${uid}`), (snap) => {
-        const data = (snap.val() || {}) as CustomerProfile;
-        if (!data.referralCode) {
-          const code = 'GB' + uid.slice(0, 6).toUpperCase();
-          void set(ref(db, `customers/${uid}/referralCode`), code);
-          data.referralCode = code;
-        }
-        setCustomerProfile(data);
-        if (data.lat && data.lng) {
-          setDetectedLat(data.lat);
-          setDetectedLng(data.lng);
-          setDetectedLocationLink(data.locationLink || '');
-        }
-      })
-    );
+    let customerDataCancelled = false;
 
-    unsubs.push(
-      onValue(ref(db, `walletTransactions/${uid}`), (snap) => {
-        const txMap = (snap.val() || {}) as Record<string, WalletTransaction>;
-        setWalletTransactions(txMap);
+    // Customer-owned records now load through authenticated Cloudflare APIs.
+    void Promise.all([
+      getCustomerProfile(),
+      getCustomerWallet(),
+      getCustomerOrders(),
+      getCustomerFavorites(),
+      getCustomerFeedbacks(),
+    ]).then(([profileResult, walletResult, ordersResult, favoritesResult, feedbackResult]) => {
+      if (customerDataCancelled) return;
 
-        const keys = new Set(Object.keys(txMap));
-        if (walletKeysRef.current !== null) {
-          const newAlerts = detectWalletNotificationEvents(
-            walletKeysRef.current,
-            txMap
-          );
-          newAlerts.forEach((n) => pushNotification(n, true));
-        }
-        walletKeysRef.current = keys;
-      })
-    );
+      const user = profileResult.user;
+      const profile = profileResult.profile;
+      const favorites: Record<string, boolean> = {};
+      for (const favorite of favoritesResult.favorites || []) {
+        const storeId = String(favorite.store_id || '');
+        const productId = String(favorite.product_id || '');
+        if (storeId && productId) favorites[`${storeId}___${productId}`] = true;
+      }
+      const latitude = profile?.latitude == null ? null : Number(profile.latitude);
+      const longitude = profile?.longitude == null ? null : Number(profile.longitude);
+      const data: CustomerProfile = {
+        name: user?.name || '',
+        email: user?.email || '',
+        phone: user?.phone || '',
+        address: profile?.address || '',
+        locationLink: profile?.location_link || '',
+        referralCode: profile?.referral_code || '',
+        referredBy: profile?.referred_by || '',
+        lat: latitude,
+        lng: longitude,
+        walletBalance: Number(walletResult.balance_paise || 0) / 100,
+        favorites,
+      };
+      setCustomerProfile(data);
+      if (latitude !== null && longitude !== null) {
+        setDetectedLat(latitude);
+        setDetectedLng(longitude);
+        setDetectedLocationLink(data.locationLink || '');
+      }
 
-    unsubs.push(
-      onValue(ref(db, 'feedbacks'), (snap) => {
-        const allFb = (snap.val() || {}) as Record<string, FeedbackItem>;
-        const mine: Record<string, FeedbackItem> = {};
-        Object.entries(allFb).forEach(([id, f]) => {
-          if (f.uid === uid) mine[id] = f;
-        });
-        setMyFeedbacks(mine);
-      })
-    );
+      const txMap: Record<string, WalletTransaction> = {};
+      for (const tx of walletResult.transactions || []) {
+        const id = String(tx.id || crypto.randomUUID());
+        txMap[id] = {
+          type: String(tx.type || 'CREDIT').toUpperCase() === 'DEBIT' ? 'DEBIT' : 'CREDIT',
+          amount: Number(tx.amount_paise || 0) / 100,
+          note: String(tx.note || ''),
+          createdAt: tx.created_at ? Date.parse(String(tx.created_at)) : Date.now(),
+        };
+      }
+      setWalletTransactions(txMap);
+      const keys = new Set(Object.keys(txMap));
+      if (walletKeysRef.current !== null) {
+        detectWalletNotificationEvents(walletKeysRef.current, txMap).forEach((n) => pushNotification(n, true));
+      }
+      walletKeysRef.current = keys;
 
-    unsubs.push(
-      onValue(ref(db, 'orders'), (snap) => {
-        const allOrd = (snap.val() || {}) as Record<
-          string,
-          Omit<OrderRecord, 'orderId'>
-        >;
-        const mine: Record<string, Omit<OrderRecord, 'orderId'>> = {};
-        Object.entries(allOrd).forEach(([id, o]) => {
-          if (o.customerUid === uid) mine[id] = o;
-        });
+      const mine: Record<string, Omit<OrderRecord, 'orderId'>> = {};
+      for (const raw of ordersResult.orders || []) {
+        const orderId = String(raw.id || '');
+        if (!orderId) continue;
+        const storeId = String(raw.store_id || '');
+        const storeName = String(raw.store_name || stores[storeId]?.name || 'Grocery Store');
+        const createdAt = raw.created_at ? Date.parse(String(raw.created_at)) : Date.now();
+        const items = Array.isArray(raw.items) ? raw.items.map((item: Record<string, unknown>) => ({
+          itemId: String(item.product_id || ''),
+          name: String(item.product_name || 'Grocery Item'),
+          price: Number(item.unit_price_paise || 0) / 100,
+          qty: Number(item.quantity || 0),
+          imageUrl: '',
+          storeId,
+          storeName,
+        })) : [];
+        mine[orderId] = {
+          customerUid: uid,
+          restaurantId: storeId,
+          deliveryUid: raw.rider_id ? String(raw.rider_id) : null,
+          items,
+          subtotalAmount: Number(raw.subtotal_paise || 0) / 100,
+          deliveryCharge: Number(raw.delivery_fee_paise || 0) / 100,
+          totalAmount: Number(raw.total_paise || 0) / 100,
+          address: data.address,
+          phone: data.phone,
+          customerLat: raw.delivery_latitude == null ? latitude : Number(raw.delivery_latitude),
+          customerLng: raw.delivery_longitude == null ? longitude : Number(raw.delivery_longitude),
+          locationLink: data.locationLink || '',
+          status: String(raw.status || 'PENDING').toUpperCase(),
+          paymentMode: String(raw.payment_method || 'COD').toUpperCase(),
+          paymentStatus: String(raw.payment_status || 'PENDING').toUpperCase(),
+          transactionId: String(raw.transaction_id || raw.payment_reference || ''),
+          placedAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+          createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+          updatedAt: raw.updated_at ? Date.parse(String(raw.updated_at)) : Date.now(),
+        };
+      }
+      ordersHydratedRef.current = true;
+      const { retainedOrders } = prune30DayExpiredOrders(mine);
+      setCachedOrders(retainedOrders);
+
+      const feedbackMap: Record<string, FeedbackItem> = {};
+      for (const feedback of feedbackResult.feedback || []) {
+        const id = String(feedback.id || '');
+        if (!id) continue;
+        feedbackMap[id] = {
+          id,
+          uid,
+          role: 'customer',
+          subject: String(feedback.subject || ''),
+          message: String(feedback.message || ''),
+          status: String(feedback.status || 'OPEN'),
+          adminReply: String(feedback.admin_reply || ''),
+          createdAt: feedback.created_at ? Date.parse(String(feedback.created_at)) : Date.now(),
+        };
+      }
+      setMyFeedbacks(feedbackMap);
+    }).catch((error) => {
+      if (!customerDataCancelled) {
+        console.error('Cloudflare customer data load failed:', error);
+        showToast('Account data load nahi hua. Please refresh or sign in again.', 'danger');
         ordersHydratedRef.current = true;
-        const { retainedOrders } = prune30DayExpiredOrders(mine);
-        setCachedOrders(retainedOrders);
-      })
-    );
+        setCachedOrders({});
+      }
+    });
+
+    return () => {
+      customerDataCancelled = true;
+      ordersHydratedRef.current = false;
+      unsubs.forEach((fn) => fn());
+    };
 
     return () => {
       ordersHydratedRef.current = false;
