@@ -777,7 +777,8 @@ export function calculateOrderCashback(
   cashbackPercent = 5
 ): number {
   const mode = String(paymentMode || '').trim().toUpperCase();
-  if (mode !== 'UPI' && mode !== 'CARD' && mode !== 'WALLET') {
+  // Cashback is credited only for a completed Wallet debit. UPI remains pending Admin verification and Card gateway is not integrated.
+  if (mode !== 'WALLET') {
     return 0;
   }
   const cleanAmount = Math.max(0, Number(eligibleAmount || 0));
