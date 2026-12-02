@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from 'firebase/auth';
 import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
 import { db } from './firebase';
-import { addCustomerFavorite, customerLogout, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerSession, getCustomerWallet, removeCustomerFavorite, updateCustomerProfile, type CustomerUser } from './customerApi';
+import { addCustomerFavorite, createWalletRequest, customerLogout, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerSession, getCustomerWallet, removeCustomerFavorite, updateCustomerProfile, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
   CartItem,
@@ -2223,37 +2223,22 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      if (strictAntiScamShield) {
-        const existingUtrSnap = await get(ref(db, `usedUtrs/${cleanUtr}`));
-        if (existingUtrSnap.exists()) {
-          showToast(
-            '🛡️ This UTR has already been submitted. Duplicate UTR replay is blocked.',
-            'danger'
-          );
-          return;
-        }
-      }
-      await push(ref(db, 'walletRequests'), {
+      await createWalletRequest({
         type: 'DEPOSIT',
-        customerUid: activeUid,
-        customerName: customerProfile?.name || 'Customer',
-        customerPhone: customerProfile?.phone || '',
-        amount: cleanAmt,
+        amount_paise: Math.round(cleanAmt * 100),
         utr: cleanUtr,
-        screenshot: screenshotData || '',
-        status: 'PENDING',
-        createdAt: Date.now(),
       });
-      if (strictAntiScamShield && activeUid) {
-        await set(ref(db, `usedUtrs/${cleanUtr}`), {
-          uid: activeUid,
-          createdAt: Date.now(),
-        }).catch(() => undefined);
-      }
+      const wallet = await getCustomerWallet();
+      setCustomerProfile((prev) => ({ ...(prev || {}), walletBalance: Number(wallet.balance_paise || 0) / 100 }));
       recordRateLimitedAction(actionRateHistoryRef.current, 'DEPOSIT');
       recordUsedUtr(cleanUtr);
       setIsDepositOpen(false);
-      showToast('✅ Deposit request sent to Admin for verification!', 'success');
+      showToast(
+        screenshotData
+          ? 'Deposit request sent with UTR. Screenshot attachment is not yet supported; Admin will verify the UTR.'
+          : 'Deposit request sent to Admin for UTR verification!',
+        'success'
+      );
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to submit deposit request.',
@@ -2284,37 +2269,16 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      const txRes = await runTransaction(
-        ref(db, `customers/${activeUid}/walletBalance`),
-        (b) => {
-          const cur = Number(b || 0);
-          if (cur < amt) return;
-          return Math.max(0, cur - amt);
-        }
-      );
-      if (!txRes.committed) {
-        showToast('Insufficient wallet balance!', 'danger');
-        return;
-      }
+      await createWalletRequest({
+        type: 'WITHDRAWAL',
+        amount_paise: Math.round(Number(amt) * 100),
+        payout_upi_id: upiId,
+      });
+      const wallet = await getCustomerWallet();
+      setCustomerProfile((prev) => ({ ...(prev || {}), walletBalance: Number(wallet.balance_paise || 0) / 100 }));
       lastWithdrawAtRef.current = Date.now();
-      await push(ref(db, `walletTransactions/${activeUid}`), {
-        type: 'DEBIT',
-        amount: amt,
-        note: `Withdrawal requested to ${upiId}`,
-        createdAt: Date.now(),
-      });
-      await push(ref(db, 'walletRequests'), {
-        type: 'WITHDRAW',
-        customerUid: activeUid,
-        customerName: customerProfile?.name || 'Customer',
-        customerPhone: customerProfile?.phone || '',
-        amount: amt,
-        upiId,
-        status: 'PENDING',
-        createdAt: Date.now(),
-      });
       setIsWithdrawOpen(false);
-      showToast('✅ Withdrawal request submitted to Admin!', 'success');
+      showToast('Withdrawal request submitted. Amount stays reserved until Admin review.', 'success');
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Failed to submit withdrawal request.',
