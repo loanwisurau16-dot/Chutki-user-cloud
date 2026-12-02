@@ -405,17 +405,25 @@ export default {
       try {
         const body = await request.json();
 
-        const email = String(body.email || "").trim().toLowerCase();
+        const identifier = String(body.identifier || body.email || "").trim();
+        const email = identifier.toLowerCase();
+        const digits = identifier.replace(/\D/g, "").slice(-10);
+        const isPhoneLogin = !identifier.includes("@") && /^\d{10}$/.test(digits);
         const password = String(body.password || "");
 
-        if (!email || !password || password.length > 128) {
+        if (!identifier || !password || password.length > 128) {
           return response({ success: false, message: "Invalid credentials" }, 401);
         }
 
-        const user = await env.DB.prepare(`
-          SELECT id, email, password_hash, name, role, status, token_version, email_verification_required
-          FROM users WHERE email = ?
-        `).bind(email).first();
+        const user = isPhoneLogin
+          ? await env.DB.prepare(`
+              SELECT id, email, password_hash, name, role, status, token_version, email_verification_required
+              FROM users WHERE phone = ? AND role = 'rider' LIMIT 1
+            `).bind(digits).first()
+          : await env.DB.prepare(`
+              SELECT id, email, password_hash, name, role, status, token_version, email_verification_required
+              FROM users WHERE lower(email) = ? LIMIT 1
+            `).bind(email).first();
 
         if (!user || !user.password_hash ||
             user.status !== "active") {
@@ -498,7 +506,20 @@ export default {
     }
 
     // AUTHENTICATED USER PROFILE
-   if (url.pathname === "/api/auth/me" && request.method === "GET") {
+   if (url.pathname === "/api/auth/logout" && request.method === "POST") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      try {
+        await env.DB.prepare(
+          "UPDATE users SET token_version = COALESCE(token_version, 0) + 1 WHERE id = ?"
+        ).bind(authResult.user.id).run();
+        return response({ success: true, message: "Session revoked." });
+      } catch {
+        return response({ success: false, message: "Could not revoke session." }, 500);
+      }
+    }
+
+    if (url.pathname === "/api/auth/me" && request.method === "GET") {
   const authResult = await getAuthUser(request, env);
 
   if (authResult.error) {
@@ -1577,7 +1598,7 @@ if (
     if (!orderId || !/^\d{4}$/.test(pickupCode)) {
       return response({
         success: false,
-        message: "Valid order ID and 6-digit pickup code required"
+        message: "Valid order ID and 4-digit pickup code required"
       }, 400);
     }
 
@@ -1987,7 +2008,55 @@ if (url.pathname === "/api/rider/earnings" && request.method === "GET") {
   }
 }
 
-// RIDER: UPDATE LIVE LOCATION
+// RIDER: UPDATE LOCATION FOR ONE ASSIGNED ORDER AND OPTIONALLY SAVE A TRAIL.
+    const orderLocationMatch = url.pathname.match(/^\/api\/orders\/([^/]+)\/location$/);
+    if (orderLocationMatch && request.method === "POST") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["rider"]);
+      if (roleError) return roleError;
+      const accessError = await checkRiderOperationalAccess(authResult.user, env);
+      if (accessError) return accessError;
+
+      try {
+        const body = await request.json();
+        const orderId = decodeURIComponent(orderLocationMatch[1]);
+        const latitude = Number(body.latitude ?? body.lat);
+        const longitude = Number(body.longitude ?? body.lng);
+        const accuracy = body.accuracy == null ? null : Number(body.accuracy);
+        if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+            !Number.isFinite(longitude) || longitude < -180 || longitude > 180 ||
+            (accuracy !== null && (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 10000))) {
+          return response({ success: false, message: "Invalid GPS coordinates." }, 400);
+        }
+
+        const owned = await env.DB.prepare(
+          "SELECT id FROM orders WHERE id = ? AND rider_id = ? LIMIT 1"
+        ).bind(orderId, authResult.user.id).first();
+        if (!owned) return response({ success: false, message: "Order is not assigned to this rider." }, 403);
+
+        const now = new Date().toISOString();
+        const statements = [
+          env.DB.prepare(
+            "UPDATE orders SET rider_latitude = ?, rider_longitude = ?, rider_accuracy = ?, updated_at = ? WHERE id = ? AND rider_id = ?"
+          ).bind(latitude, longitude, accuracy, now, orderId, authResult.user.id),
+          env.DB.prepare(
+            "UPDATE users SET current_latitude = ?, current_longitude = ? WHERE id = ? AND role = 'rider'"
+          ).bind(latitude, longitude, authResult.user.id)
+        ];
+        if (body.saveTrail !== false) {
+          statements.push(env.DB.prepare(
+            "INSERT INTO rider_order_location_history (id, order_id, rider_id, latitude, longitude, accuracy, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+          ).bind(crypto.randomUUID(), orderId, authResult.user.id, latitude, longitude, accuracy, now));
+        }
+        await env.DB.batch(statements);
+        return response({ success: true, message: "Order location updated." });
+      } catch {
+        return response({ success: false, message: "Could not update order location." }, 500);
+      }
+    }
+
+    // RIDER: UPDATE LIVE LOCATION
 if (
   url.pathname === "/api/rider/location" &&
   request.method === "POST"
