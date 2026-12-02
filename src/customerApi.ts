@@ -1,0 +1,184 @@
+import {
+  CLOUDFLARE_API_BASE,
+  clearCustomerToken,
+  cloudflareRequest,
+  getCustomerToken,
+  setCustomerToken,
+} from './cloudflareApi';
+
+export interface CustomerUser {
+  id: string;
+  name: string;
+  email: string;
+  phone?: string | null;
+  role: 'customer';
+}
+
+export interface CustomerProfile {
+  address: string;
+  location_link: string;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+export interface CatalogStore {
+  id: string;
+  name: string;
+  address: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  phone?: string;
+  cuisine?: string;
+  hours?: string;
+  image_url?: string;
+  location_link?: string;
+  is_open: number;
+}
+
+export interface CatalogProduct {
+  id: string;
+  store_id: string;
+  name: string;
+  description?: string;
+  price_paise: number;
+  mrp_paise?: number;
+  discount_percent?: number;
+  stock: number;
+  image_key?: string;
+  category?: string;
+  store_name?: string;
+}
+
+interface AuthResponse {
+  success: boolean;
+  token: string;
+  expiresIn?: number;
+  user: { id: string; name: string; email: string; role: string };
+}
+
+export async function customerLogin(email: string, password: string): Promise<CustomerUser> {
+  const result = await cloudflareRequest<AuthResponse>('/api/auth/login', {
+    method: 'POST',
+    token: null,
+    body: { email: email.trim().toLowerCase(), password },
+  });
+  if (!result.token || result.user?.role !== 'customer') {
+    clearCustomerToken();
+    throw new Error('This account does not have Customer access.');
+  }
+  setCustomerToken(result.token);
+  return { ...result.user, role: 'customer' };
+}
+
+export async function customerRegister(input: {
+  name: string;
+  email: string;
+  phone: string;
+  password: string;
+}): Promise<CustomerUser> {
+  await cloudflareRequest<{ success: boolean; userId: string }>('/api/auth/register', {
+    method: 'POST',
+    token: null,
+    body: {
+      name: input.name.trim(),
+      email: input.email.trim().toLowerCase(),
+      phone: input.phone.replace(/\D/g, '').slice(-10),
+      password: input.password,
+    },
+  });
+  return customerLogin(input.email, input.password);
+}
+
+export async function getCustomerSession(): Promise<CustomerUser | null> {
+  if (!getCustomerToken()) return null;
+  try {
+    const result = await cloudflareRequest<{ success: boolean; user: CustomerUser }>('/api/auth/me');
+    if (result.user?.role !== 'customer') {
+      clearCustomerToken();
+      return null;
+    }
+    return result.user;
+  } catch {
+    clearCustomerToken();
+    return null;
+  }
+}
+
+export function customerLogout(): void {
+  clearCustomerToken();
+}
+
+export async function getCustomerCatalog(): Promise<{ stores: CatalogStore[]; products: CatalogProduct[] }> {
+  return cloudflareRequest('/api/catalog', { token: null });
+}
+
+export async function getCustomerProfile(): Promise<{ user: CustomerUser; profile: CustomerProfile | null }> {
+  return cloudflareRequest('/api/customer/profile');
+}
+
+export async function updateCustomerProfile(profile: {
+  name: string;
+  phone: string;
+  address: string;
+  location_link?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+}): Promise<void> {
+  await cloudflareRequest('/api/customer/profile', { method: 'PUT', body: profile });
+}
+
+export async function getCustomerOrders(): Promise<{ orders: Array<Record<string, unknown>> }> {
+  return cloudflareRequest('/api/orders');
+}
+
+export async function createCustomerOrder(input: {
+  store_id: string;
+  items: Array<{ product_id: string; quantity: number }>;
+  delivery_latitude: number;
+  delivery_longitude: number;
+  [key: string]: unknown;
+}): Promise<Record<string, unknown>> {
+  return cloudflareRequest('/api/orders', { method: 'POST', body: input });
+}
+
+export async function getCustomerWallet(): Promise<{
+  balance_paise: number;
+  transactions: Array<Record<string, unknown>>;
+  requests: Array<Record<string, unknown>>;
+}> {
+  return cloudflareRequest('/api/customer/wallet');
+}
+
+export async function createWalletRequest(input: {
+  type: 'DEPOSIT' | 'WITHDRAWAL';
+  amount_paise: number;
+  utr?: string;
+}): Promise<{ requestId: string; status: string }> {
+  return cloudflareRequest('/api/customer/wallet/requests', { method: 'POST', body: input });
+}
+
+export async function getCustomerFavorites(): Promise<{ favorites: Array<Record<string, unknown>> }> {
+  return cloudflareRequest('/api/customer/favorites');
+}
+
+export async function addCustomerFavorite(product_id: string): Promise<void> {
+  await cloudflareRequest('/api/customer/favorites', { method: 'POST', body: { product_id } });
+}
+
+export async function removeCustomerFavorite(product_id: string): Promise<void> {
+  await cloudflareRequest('/api/customer/favorites', { method: 'DELETE', body: { product_id } });
+}
+
+export async function getCustomerRefunds(): Promise<{ refunds: Array<Record<string, unknown>> }> {
+  return cloudflareRequest('/api/customer/refunds');
+}
+
+export async function requestCustomerRefund(order_id: string, reason: string): Promise<{ refundId: string; status: string }> {
+  return cloudflareRequest('/api/customer/refunds', { method: 'POST', body: { order_id, reason } });
+}
+
+export async function submitCustomerFeedback(subject: string, message: string): Promise<{ feedbackId: string }> {
+  return cloudflareRequest('/api/customer/feedback', { method: 'POST', body: { subject, message } });
+}
+
+export { CLOUDFLARE_API_BASE };
