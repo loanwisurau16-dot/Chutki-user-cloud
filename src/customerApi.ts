@@ -19,6 +19,8 @@ export interface CustomerProfile {
   location_link: string;
   latitude?: number | null;
   longitude?: number | null;
+  referral_code?: string;
+  referred_by?: string;
 }
 
 export interface CatalogStore {
