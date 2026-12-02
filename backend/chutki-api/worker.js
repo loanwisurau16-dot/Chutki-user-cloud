@@ -3499,9 +3499,12 @@ if (
       if(roleError) return roleError;
       try {
         const body=await request.json();
-        const amount=Math.round(Number(body.amount_paise));
-        const days=Math.round(Number(body.validity_days));
-        if(!Number.isSafeInteger(amount)||amount<100||amount>1000000||!Number.isInteger(days)||days<1||days>365) return response({success:false,message:"Invalid membership amount or validity"},400);
+        // Price and validity are controlled only by Admin settings, never by client payload.
+        const priceSetting=await env.DB.prepare("SELECT value FROM app_settings WHERE key='chutki_plus_price_paise' LIMIT 1").first();
+        const daysSetting=await env.DB.prepare("SELECT value FROM app_settings WHERE key='chutki_plus_validity_days' LIMIT 1").first();
+        const amount=Math.round(Number(priceSetting?.value));
+        const days=Math.round(Number(daysSetting?.value));
+        if(!Number.isSafeInteger(amount)||amount<100||amount>1000000||!Number.isInteger(days)||days<1||days>365) return response({success:false,message:"Chutki Plus is not configured by Admin yet"},503);
         const now=new Date(),nowIso=now.toISOString();
         const existing=await env.DB.prepare("SELECT expires_at,status FROM customer_memberships WHERE customer_id=? LIMIT 1").bind(authResult.user.id).first();
         if(existing && String(existing.status).toUpperCase()==="ACTIVE" && Date.parse(existing.expires_at)>Date.now()) return response({success:false,message:"Chutki Plus is already active"},409);
