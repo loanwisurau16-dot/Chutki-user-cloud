@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { activateCustomerMembership, addCustomerFavorite, addCustomerRiderTip, addCustomerSavedStore, cancelCustomerAccountDeletion, cancelCustomerOrders, createCustomerOrder, createWalletRequest, customerLogout, getCustomerAccountDeletion, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerPublicSettings, getCustomerSavedStores, getCustomerSession, getCustomerWallet, removeCustomerFavorite, removeCustomerSavedStore, requestCustomerRefund, scheduleCustomerAccountDeletion, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
+import { activateCustomerMembership, addCustomerFavorite, addCustomerRiderTip, addCustomerSavedStore, cancelCustomerAccountDeletion, cancelCustomerOrders, createCustomerOrder, createWalletRequest, customerLogout, getCustomerAccountDeletion, getCustomerAssignedRiders, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerPublicSettings, getCustomerSavedStores, getCustomerSession, getCustomerWallet, removeCustomerFavorite, removeCustomerSavedStore, requestCustomerRefund, scheduleCustomerAccountDeletion, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
   CartItem,
@@ -681,7 +681,8 @@ export default function App() {
       getCustomerFeedbacks(),
       getCustomerSavedStores(),
       getCustomerAccountDeletion(),
-    ]).then(([profileResult, walletResult, ordersResult, favoritesResult, feedbackResult, savedStoresResult, deletionResult]) => {
+      getCustomerAssignedRiders(),
+    ]).then(([profileResult, walletResult, ordersResult, favoritesResult, feedbackResult, savedStoresResult, deletionResult, ridersResult]) => {
       if (customerDataCancelled) return;
 
       const user = profileResult.user;
@@ -716,6 +717,7 @@ export default function App() {
         deleteAutoPurgeDays: deletionResult.request?.requested_at && !deletionResult.request?.cancelled_at ? 30 : undefined,
       };
       setCustomerProfile(data);
+      setDeliveryPartners(ridersResult.riders as Record<string, DeliveryPartner>);
       if (latitude !== null && longitude !== null) {
         setDetectedLat(latitude);
         setDetectedLng(longitude);
