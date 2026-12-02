@@ -1,3 +1,5 @@
+import { handleCustomerEmailAuth } from "./customer-email-auth.js";
+
 const encoder = new TextEncoder();
 
 function b64(bytes) {
@@ -221,6 +223,9 @@ export default {
       return new Response(null, { headers: responseHeaders });
     }
 
+    const customerEmailAuthResponse = await handleCustomerEmailAuth(request, env);
+    if (customerEmailAuthResponse) return customerEmailAuthResponse;
+
     if (url.pathname === "/api/health" && request.method === "GET") {
       return response({
         success: true,
@@ -308,8 +313,8 @@ export default {
 
         await env.DB.prepare(`
           INSERT INTO users
-          (id, email, password_hash, name, phone, role, status)
-          VALUES (?, ?, ?, ?, ?, 'customer', 'active')
+          (id, email, password_hash, name, phone, role, status, email_verification_required)
+          VALUES (?, ?, ?, ?, ?, 'customer', 'active', 1)
         `).bind(id, email, storedHash, name, phone || null).run();
 
         return response({
@@ -346,13 +351,16 @@ export default {
         }
 
         const user = await env.DB.prepare(`
-          SELECT id, email, password_hash, name, role, status, token_version
+          SELECT id, email, password_hash, name, role, status, token_version, email_verification_required
           FROM users WHERE email = ?
         `).bind(email).first();
 
         if (!user || !user.password_hash ||
             user.status !== "active") {
           return response({ success: false, message: "Invalid credentials" }, 401);
+        }
+        if (user.role === "customer" && Number(user.email_verification_required || 0) === 1) {
+          return response({ success: false, code: "EMAIL_NOT_VERIFIED", message: "Verify your email before signing in." }, 403);
         }
 
         const [saltText, hashText] = user.password_hash.split(":");
