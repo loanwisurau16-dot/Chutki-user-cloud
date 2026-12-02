@@ -75,6 +75,10 @@ export async function customerRegister(input: {
   email: string;
   phone: string;
   password: string;
+  address: string;
+  location_link?: string;
+  latitude?: number | null;
+  longitude?: number | null;
 }): Promise<CustomerUser> {
   await cloudflareRequest<{ success: boolean; userId: string }>('/api/auth/register', {
     method: 'POST',
@@ -86,7 +90,16 @@ export async function customerRegister(input: {
       password: input.password,
     },
   });
-  return customerLogin(input.email, input.password);
+  const user = await customerLogin(input.email, input.password);
+  await updateCustomerProfile({
+    name: input.name,
+    phone: input.phone,
+    address: input.address,
+    location_link: input.location_link,
+    latitude: input.latitude,
+    longitude: input.longitude,
+  });
+  return user;
 }
 
 export async function getCustomerSession(): Promise<CustomerUser | null> {
