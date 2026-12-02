@@ -400,7 +400,31 @@ export default {
       }
     }
 
-    // CUSTOMER LOGIN
+    // PUBLIC STORE APPLICATION: password is PBKDF2-hashed before it is stored.
+if (url.pathname === "/api/store/applications" && request.method === "POST") {
+  try {
+    const body = await request.json();
+    const name = String(body.name || "").trim().slice(0, 150);
+    const email = String(body.email || "").trim().toLowerCase();
+    const cuisine = String(body.cuisine || "").trim().slice(0, 100);
+    const address = String(body.address || "").trim().slice(0, 500);
+    const phone = String(body.phone || "").replace(/\D/g, "").slice(-10);
+    const upiId = String(body.upi_id || "").trim().slice(0, 100);
+    const password = String(body.password || "");
+    const latitude = Number(body.latitude); const longitude = Number(body.longitude);
+    if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 10 || password.length > 128 || !address || !/^[6-9]\d{9}$/.test(phone)) return response({ success:false, message:"Valid store name, email, 10+ character password, address and Indian mobile number required" },400);
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) return response({ success:false, message:"Valid store GPS coordinates required" },400);
+    if (upiId && !/^[A-Za-z0-9._-]{2,64}@[A-Za-z0-9.-]{2,64}$/.test(upiId)) return response({ success:false, message:"Invalid UPI ID" },400);
+    const existing = await env.DB.prepare("SELECT id FROM users WHERE lower(email)=? LIMIT 1").bind(email).first();
+    if (existing) return response({ success:false, message:"An account already exists for this email. Contact Admin." },409);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const passwordHash = b64(salt) + ":" + b64(await hashPassword(password,salt));
+    const id = crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO store_applications (id,name,email,phone,cuisine,address,upi_id,latitude,longitude,password_hash,status) VALUES (?,?,?,?,?,?,?,?,?,? ,\u0027PENDING\u0027)").bind(id,name,email,phone,cuisine,address,upiId,latitude,longitude,passwordHash).run();
+    return response({ success:true, applicationId:id, status:"PENDING", message:"Application submitted. Admin approval is required before Store login." },201);
+  } catch (error) { return response({ success:false, message:"Could not submit store application. If already submitted, contact Admin." },500); }
+}
+// CUSTOMER LOGIN
     if (url.pathname === "/api/auth/login" && request.method === "POST") {
       try {
         const body = await request.json();
@@ -2655,7 +2679,35 @@ if (
       }
     }
 
-    // ADMIN: LIST STORES (read-only)
+    // ADMIN: REVIEW STORE APPLICATIONS.
+if (url.pathname === "/api/admin/store-applications" && request.method === "GET") {
+  const authResult = await getAuthUser(request,env); if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user,["admin"]); if (roleError) return roleError;
+  try { const result = await env.DB.prepare("SELECT id,name,email,phone,cuisine,address,upi_id,latitude,longitude,status,created_at FROM store_applications ORDER BY created_at DESC LIMIT 200").all(); return response({success:true,applications:result.results||[]}); }
+  catch { return response({success:false,message:"Could not load store applications"},500); }
+}
+if (url.pathname === "/api/admin/store-applications/review" && request.method === "POST") {
+  const authResult = await getAuthUser(request,env); if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user,["admin"]); if (roleError) return roleError;
+  try {
+    const body = await request.json(); const applicationId=String(body.application_id||"").trim(); const decision=String(body.decision||"").toUpperCase();
+    if (!applicationId || !["APPROVE","REJECT"].includes(decision)) return response({success:false,message:"application_id and APPROVE/REJECT decision required"},400);
+    const app=await env.DB.prepare("SELECT * FROM store_applications WHERE id=? AND status=\u0027PENDING\u0027").bind(applicationId).first();
+    if (!app) return response({success:false,message:"Pending application not found"},404);
+    if (decision==="REJECT") { await env.DB.prepare("UPDATE store_applications SET status=\u0027REJECTED\u0027,reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=? AND status=\u0027PENDING\u0027").bind(authResult.user.id,applicationId).run(); return response({success:true,message:"Store application rejected"}); }
+    const duplicate=await env.DB.prepare("SELECT id FROM users WHERE lower(email)=? LIMIT 1").bind(app.email).first();
+    if (duplicate) return response({success:false,message:"An account with this email already exists; resolve duplicate before approval"},409);
+    const userId=crypto.randomUUID(); const storeId=crypto.randomUUID();
+    const results=await env.DB.batch([
+      env.DB.prepare("INSERT INTO users (id,email,password_hash,name,phone,role,status) VALUES (?,?,?,?,?,\u0027store\u0027,\u0027active\u0027)").bind(userId,app.email,app.password_hash,app.name,app.phone),
+      env.DB.prepare("INSERT INTO stores (id,owner_id,name,address,latitude,longitude,phone,cuisine,upi_id,status,approved,suspended,is_open) VALUES (?,?,?,?,?,?,?,?,?,\u0027pending\u0027,0,0,0)").bind(storeId,userId,app.name,app.address,app.latitude,app.longitude,app.phone,app.cuisine,app.upi_id),
+      env.DB.prepare("UPDATE store_applications SET status=\u0027APPROVED\u0027,reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=? AND status=\u0027PENDING\u0027").bind(authResult.user.id,applicationId)
+    ]);
+    if (results.some(r=>!r.success)) throw new Error("Approval batch failed");
+    return response({success:true,userId,storeId,message:"Store login created; store profile remains pending until operational approval."});
+  } catch { return response({success:false,message:"Could not approve store application"},500); }
+}
+// ADMIN: LIST STORES (read-only)
     if (url.pathname === "/api/admin/stores" && request.method === "GET") {
       const authResult = await getAuthUser(request, env);
       if (authResult.error) return authResult.error;
