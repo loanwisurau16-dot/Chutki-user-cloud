@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from 'firebase/auth';
 import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
 import { db } from './firebase';
-import { addCustomerFavorite, createCustomerOrder, createWalletRequest, customerLogout, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerSession, getCustomerWallet, removeCustomerFavorite, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
+import { addCustomerFavorite, createCustomerOrder, createWalletRequest, customerLogout, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerPublicSettings, getCustomerSession, getCustomerWallet, removeCustomerFavorite, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
   CartItem,
@@ -589,36 +589,28 @@ export default function App() {
   useEffect(() => {
     const unsubs: Array<() => void> = [];
 
-    unsubs.push(
-      onValue(ref(db, 'admin/settings'), (snap) => {
-        const s = snap.val() as AdminSettings | null;
-        if (s && Object.keys(s).length > 0) {
-          setSettings((prev) => ({ ...DEFAULT_ADMIN_SETTINGS, ...prev, ...s }));
-          const activeAnn =
-            s.announcementActive && s.announcementText ? s.announcementText : '';
-          if (
-            lastAnnouncementRef.current !== null &&
-            activeAnn &&
-            activeAnn !== lastAnnouncementRef.current
-          ) {
-            pushNotification(
-              {
-                id: `promo_${Date.now()}`,
-                title: '📢 Chutki Offer Alert',
-                body: activeAnn,
-                tag: 'gb-announcement',
-                type: 'PROMO',
-                targetTab: 'home',
-                createdAt: Date.now(),
-                read: false,
-              },
-              true
-            );
-          }
-          lastAnnouncementRef.current = activeAnn;
-        }
-      })
-    );
+    let settingsCancelled = false;
+    void getCustomerPublicSettings().then(({ settings: publicSettings }) => {
+      if (settingsCancelled) return;
+      const s = (publicSettings || {}) as AdminSettings;
+      setSettings((prev) => ({ ...DEFAULT_ADMIN_SETTINGS, ...prev, ...s }));
+      const activeAnn = s.announcementActive && s.announcementText ? s.announcementText : '';
+      if (lastAnnouncementRef.current !== null && activeAnn && activeAnn !== lastAnnouncementRef.current) {
+        pushNotification({
+          id: `promo_${Date.now()}`,
+          title: '📢 Chutki Offer Alert',
+          body: activeAnn,
+          tag: 'gb-announcement',
+          type: 'PROMO',
+          targetTab: 'home',
+          createdAt: Date.now(),
+          read: false,
+        }, true);
+      }
+      lastAnnouncementRef.current = activeAnn;
+    }).catch((error) => {
+      console.error('Cloudflare public settings load failed:', error);
+    });
 
     // Customer catalog is served from the shared Cloudflare D1 database.
     // Do not read legacy Firebase restaurants/menus after the Cloudflare cutover.
@@ -680,6 +672,7 @@ export default function App() {
 
     return () => {
       catalogCancelled = true;
+      settingsCancelled = true;
       unsubs.forEach((fn) => fn());
     };
   }, [pushNotification, showToast]);
