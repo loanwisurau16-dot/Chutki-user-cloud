@@ -77,6 +77,32 @@ export async function sendCustomerVerificationEmail(env, user) {
   return issueToken(env, user, "VERIFY_EMAIL");
 }
 
+async function createPasswordResetSupportTicket(env, user) {
+  const recent = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM customer_feedback WHERE customer_id=? AND subject='Password reset request' AND created_at >= datetime('now','-15 minutes')"
+  ).bind(user.id).first();
+  if (Number(recent?.n || 0) < 3) {
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE customer_auth_tokens SET used_at=CURRENT_TIMESTAMP WHERE user_id=? AND purpose='RESET_PASSWORD' AND used_at IS NULL"
+      ).bind(user.id),
+      env.DB.prepare(
+        "INSERT INTO customer_feedback(id,customer_id,subject,message,status) VALUES(?,?,?,?,?)"
+      ).bind(
+        crypto.randomUUID(),
+        user.id,
+        "Password reset request",
+        "Customer requested a password reset. Automated email delivery is unavailable; Admin must verify the customer and assist manually.",
+        "OPEN"
+      )
+    ]);
+  }
+  return json({
+    success: true,
+    message: "If a customer account exists, your password reset request has been sent to Admin support."
+  });
+}
+
 export async function handleCustomerEmailAuth(request, env) {
   const url = new URL(request.url);
   if (request.method === "POST" && url.pathname === "/api/auth/customer/resend-verification") {
@@ -124,11 +150,19 @@ export async function handleCustomerEmailAuth(request, env) {
       const matching = await env.DB.prepare("SELECT id,name,email,role FROM users WHERE lower(email)=? AND status='active' LIMIT 1").bind(email).first();
       if (matching?.role === "rider") return null; // Preserve the existing Rider-to-Admin support workflow.
       const user = matching?.role === "customer" ? matching : null;
-      if (user) {
+      if (!user) {
+        return json({ success: true, message: "If a customer account exists, a reset link will be sent." });
+      }
+      if (!env.RESEND_API_KEY || !env.RESEND_FROM || !env.CUSTOMER_APP_URL) {
+        return createPasswordResetSupportTicket(env, user);
+      }
+      try {
         const result = await issueToken(env, user, "RESET_PASSWORD");
         if (result.limited) return json({ success: true, message: "If a customer account exists, a reset link will be sent." });
+        return json({ success: true, message: "If a customer account exists, a reset link will be sent." });
+      } catch {
+        return createPasswordResetSupportTicket(env, user);
       }
-      return json({ success: true, message: "If a customer account exists, a reset link will be sent." });
     } catch {
       return json({ success: false, message: "Could not process the password reset request." }, 503);
     }
