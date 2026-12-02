@@ -55,7 +55,7 @@ The customer frontend is not Firebase-free yet:
 - The production Worker currently has `DB`, `JWT_SECRET` and `RESEND_API_KEY` bindings.
 - Google OAuth requires a `GOOGLE_CLIENT_ID` Worker variable. It has been added to the version-controlled Wrangler configuration but is not live until deployment.
 - Resend has an API key but no verified sending domain. `RESEND_FROM` and `CUSTOMER_APP_URL` are not configured; customer password-reset/verification emails cannot be considered production-ready.
-- Customer email/password registration currently does not require email verification. Do not present email verification or email reset as working until a sender domain and app URL are configured.
+- Customer email/password registration currently does not require email verification. Customer password-reset requests now fall back to an Admin support ticket when Resend sender configuration is absent or email delivery fails; this is manual support, not an automatic reset link. Automated email reset still requires a verified sender domain and customer app URL.
 
 ## Cutover rules
 
