@@ -2922,18 +2922,24 @@ if (
           if(String(r.status).toUpperCase()!=="PENDING") return response({success:false,message:"Wallet request already reviewed"},409);
           const amount=Number(r.amount_paise); if(!Number.isSafeInteger(amount)||amount<=0) return response({success:false,message:"Invalid wallet amount"},400);
           const status=approve?"APPROVED":"REJECTED",type=String(r.type).toUpperCase();
-          const stmts=[
-            env.DB.prepare("UPDATE wallet_requests SET status=?,admin_note=?,reviewed_by=?,updated_at=? WHERE id=? AND UPPER(status)='PENDING'").bind(status,operationId,actor.email||actor.id,now,rid)
-          ];
-          if((type==="DEPOSIT"&&approve)||(type==="WITHDRAWAL"&&!approve)){
-            const ledgerType="CREDIT";
-            const ledgerNote=type==="DEPOSIT"?"Wallet deposit approved (UTR: "+String(r.utr||"")+")":"Withdrawal rejected - refunded to wallet";
-            stmts.push(env.DB.prepare("INSERT OR IGNORE INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE changes()=1 AND EXISTS(SELECT 1 FROM wallet_requests WHERE id=? AND status=? AND admin_note=?)").bind(crypto.randomUUID(),r.customer_id,ledgerType,amount,ledgerNote,"WALLET_REQUEST",rid,actor.id,now,rid,status,operationId));
-            stmts.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at").bind(r.customer_id,amount,now));
+          if(!["DEPOSIT","WITHDRAWAL"].includes(type)) return response({success:false,message:"Unsupported wallet request type"},400);
+          const updateRequestSql = type==="WITHDRAWAL" && approve
+            ? "UPDATE wallet_requests SET status=?,admin_note=?,reviewed_by=?,updated_at=? WHERE id=? AND UPPER(status)='PENDING' AND EXISTS(SELECT 1 FROM wallet_accounts WHERE customer_id=? AND balance_paise>=?)"
+            : "UPDATE wallet_requests SET status=?,admin_note=?,reviewed_by=?,updated_at=? WHERE id=? AND UPPER(status)='PENDING'";
+          const updateRequest = type==="WITHDRAWAL" && approve
+            ? env.DB.prepare(updateRequestSql).bind(status,operationId,actor.email||actor.id,now,rid,r.customer_id,amount)
+            : env.DB.prepare(updateRequestSql).bind(status,operationId,actor.email||actor.id,now,rid);
+          const stmts=[updateRequest];
+          if(type==="DEPOSIT" && approve){
+            stmts.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 AND EXISTS(SELECT 1 FROM wallet_requests WHERE id=? AND status='APPROVED' AND admin_note=?) ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at").bind(r.customer_id,amount,now,rid,operationId));
+            stmts.push(env.DB.prepare("INSERT OR IGNORE INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,?,?,?,?,? WHERE changes()=1 AND EXISTS(SELECT 1 FROM wallet_requests WHERE id=? AND status='APPROVED' AND admin_note=?)").bind(crypto.randomUUID(),r.customer_id,amount,"Wallet deposit approved (UTR: "+String(r.utr||"")+")","WALLET_REQUEST",rid,actor.id,now,rid,operationId));
+          } else if(type==="WITHDRAWAL" && approve){
+            stmts.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=? AND changes()=1 AND EXISTS(SELECT 1 FROM wallet_requests WHERE id=? AND status='APPROVED' AND admin_note=?)").bind(amount,now,r.customer_id,amount,rid,operationId));
+            stmts.push(env.DB.prepare("INSERT OR IGNORE INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'DEBIT',?,?,?,?,?,? WHERE changes()=1 AND EXISTS(SELECT 1 FROM wallet_requests WHERE id=? AND status='APPROVED' AND admin_note=?)").bind(crypto.randomUUID(),r.customer_id,amount,"Wallet withdrawal approved","WALLET_REQUEST",rid,actor.id,now,rid,operationId));
           }
           stmts.push(audit("WALLET_REQUEST_"+status,"wallet_request",rid,{amount_paise:amount,type}));
           const out=await env.DB.batch(stmts);
-          if(out[0]?.meta?.changes!==1) return response({success:false,message:"Wallet request changed; refresh and retry"},409);
+          if(out[0]?.meta?.changes!==1) return response({success:false,message:type==="WITHDRAWAL"&&approve?"Insufficient wallet balance or request already reviewed":"Wallet request changed; refresh and retry"},409);
           return response({success:true,status});
         }
         if (b.action === "wallet-adjust") {
@@ -3150,7 +3156,7 @@ if (
           env.DB.prepare("SELECT cs.id,cs.rider_id,u.name AS rider_name,u.phone AS rider_phone,cs.amount_paise,cs.payment_reference,cs.rider_note,cs.status,cs.admin_note,cs.created_at,cs.updated_at FROM rider_cod_settlements cs LEFT JOIN users u ON u.id=cs.rider_id ORDER BY cs.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT sp.id,sp.store_id,s.name AS store_name,sp.amount_paise,sp.status,sp.payment_reference,sp.payment_mode,sp.admin_note,sp.created_at,sp.paid_at FROM store_payouts sp LEFT JOIN stores s ON s.id=sp.store_id ORDER BY sp.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT pr.id,pr.rider_id,u.name AS rider_name,u.phone AS rider_phone,pr.amount_paise,pr.upi_id_snapshot,pr.status,pr.rider_note,pr.admin_note,pr.payment_reference,pr.created_at,pr.paid_at FROM rider_payout_requests pr LEFT JOIN users u ON u.id=pr.rider_id ORDER BY pr.created_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT wr.id,wr.customer_id,u.name AS customer_name,u.phone AS customer_phone,wr.type,wr.amount_paise,wr.utr,wr.status,wr.admin_note,wr.created_at FROM wallet_requests wr LEFT JOIN users u ON u.id=wr.customer_id ORDER BY wr.created_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT wr.id,wr.customer_id,u.name AS customer_name,u.phone AS customer_phone,wr.type,wr.amount_paise,wr.utr,wr.payout_upi_id,wr.status,wr.admin_note,wr.created_at FROM wallet_requests wr LEFT JOIN users u ON u.id=wr.customer_id ORDER BY wr.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT f.id,f.rider_id AS user_id,f.name,f.phone,f.subject,f.message,f.status,f.admin_reply,f.created_at FROM rider_feedback f ORDER BY f.created_at DESC LIMIT 500").all()
         ]);
         return response({
@@ -3284,7 +3290,7 @@ if (
         const [account,transactions,requests]=await Promise.all([
           env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(authResult.user.id).first(),
           env.DB.prepare("SELECT id,type,amount_paise,note,reference_type,reference_id,created_at FROM wallet_transactions WHERE customer_id=? ORDER BY created_at DESC LIMIT 100").bind(authResult.user.id).all(),
-          env.DB.prepare("SELECT id,type,amount_paise,utr,status,admin_note,created_at,updated_at FROM wallet_requests WHERE customer_id=? ORDER BY created_at DESC LIMIT 50").bind(authResult.user.id).all()
+          env.DB.prepare("SELECT id,type,amount_paise,utr,payout_upi_id,status,admin_note,created_at,updated_at FROM wallet_requests WHERE customer_id=? ORDER BY created_at DESC LIMIT 50").bind(authResult.user.id).all()
         ]);
         return response({success:true,balance_paise:Number(account?.balance_paise||0),transactions:transactions.results||[],requests:requests.results||[]});
       } catch (error) {
@@ -3303,10 +3309,12 @@ if (
         const type=String(body.type||"").toUpperCase();
         const amount=Number(body.amount_paise);
         const utr=String(body.utr||"").replace(/\s/g,"").slice(0,40);
+        const payoutUpiId=String(body.payout_upi_id||"").trim().slice(0,100);
         if(!["DEPOSIT","WITHDRAWAL"].includes(type)||!Number.isSafeInteger(amount)||amount<100||amount>1000000) {
           return response({success:false,message:"Choose a valid request type and amount between ₹1 and ₹10,000"},400);
         }
         if(type==="DEPOSIT" && !/^[A-Za-z0-9]{8,40}$/.test(utr)) return response({success:false,message:"Enter a valid UTR/reference number"},400);
+        if(type==="WITHDRAWAL" && !/^[A-Za-z0-9._-]{2,64}@[A-Za-z0-9.-]{2,64}$/.test(payoutUpiId)) return response({success:false,message:"Enter a valid UPI ID for withdrawal"},400);
         if(type==="WITHDRAWAL") {
           const account=await env.DB.prepare("SELECT COALESCE((SELECT balance_paise FROM wallet_accounts WHERE customer_id=?),0)-COALESCE((SELECT SUM(amount_paise) FROM wallet_requests WHERE customer_id=? AND type='WITHDRAWAL' AND status='PENDING'),0) AS available_paise").bind(authResult.user.id,authResult.user.id).first();
           if(Number(account?.available_paise||0)<amount) return response({success:false,message:"Insufficient available wallet balance after pending withdrawals"},409);
@@ -3316,7 +3324,7 @@ if (
           if(duplicate) return response({success:false,message:"This UTR has already been submitted"},409);
         }
         const id=crypto.randomUUID();
-        await env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,status,created_at,updated_at) VALUES(?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id,authResult.user.id,type,amount,type==="DEPOSIT"?utr:"").run();
+        await env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,payout_upi_id,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id,authResult.user.id,type,amount,type==="DEPOSIT"?utr:"",type==="WITHDRAWAL"?payoutUpiId:"").run();
         return response({success:true,requestId:id,status:"PENDING"},201);
       } catch (error) {
         return response({success:false,message:"Could not submit wallet request"},500);
