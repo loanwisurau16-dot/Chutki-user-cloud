@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from 'firebase/auth';
 import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
 import { db } from './firebase';
-import { customerLogout, getCustomerSession, type CustomerUser } from './customerApi';
+import { customerLogout, getCustomerCatalog, getCustomerSession, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
   CartItem,
@@ -619,26 +619,54 @@ export default function App() {
       })
     );
 
-    unsubs.push(
-      onValue(ref(db, 'restaurants'), (snap) => {
-        const val = snap.val() as Record<string, Store> | null;
-        if (val && Object.keys(val).length > 0) {
-          setStores(val);
+    // Customer catalog is served from the shared Cloudflare D1 database.
+    // Do not read legacy Firebase restaurants/menus after the Cloudflare cutover.
+    let catalogCancelled = false;
+    void getCustomerCatalog()
+      .then(({ stores: apiStores, products: apiProducts }) => {
+        if (catalogCancelled) return;
+        const nextStores: Record<string, Store> = {};
+        for (const store of apiStores || []) {
+          nextStores[String(store.id)] = {
+            name: store.name || 'Grocery Store',
+            cuisine: store.cuisine || '',
+            imageUrl: store.image_url || '',
+            approved: true,
+            suspended: false,
+            isOpen: Number(store.is_open) === 1,
+            lat: store.latitude == null ? undefined : Number(store.latitude),
+            lng: store.longitude == null ? undefined : Number(store.longitude),
+          };
         }
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, 'menus'), (snap) => {
-        const val = snap.val() as Record<
-          string,
-          Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>
-        > | null;
-        if (val && Object.keys(val).length > 0) {
-          setAllMenus(val);
+        const nextMenus: Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>> = {};
+        for (const product of apiProducts || []) {
+          const storeId = String(product.store_id);
+          const productId = String(product.id);
+          if (!nextMenus[storeId]) nextMenus[storeId] = {};
+          nextMenus[storeId][productId] = {
+            name: product.name || 'Grocery Item',
+            description: product.description || '',
+            searchKeywords: '',
+            category: product.category || 'Other',
+            price: Number(product.price_paise || 0) / 100,
+            mrp: Number(product.mrp_paise || 0) / 100,
+            discountPercent: Number(product.discount_percent || 0),
+            imageUrl: product.image_key || '',
+            available: true,
+            adminApproved: true,
+            stockCount: Number(product.stock || 0),
+            storeName: product.store_name || nextStores[storeId]?.name || '',
+          };
         }
+        setStores(nextStores);
+        setAllMenus(nextMenus);
       })
-    );
+      .catch((error) => {
+        if (!catalogCancelled) {
+          console.error('Cloudflare customer catalog failed:', error);
+          showToast('Catalog load nahi hua. Internet/API connection check karo.', 'danger');
+        }
+      });
 
     unsubs.push(
       onValue(ref(db, 'deliveryPartners'), (snap) => {
@@ -650,9 +678,10 @@ export default function App() {
     );
 
     return () => {
+      catalogCancelled = true;
       unsubs.forEach((fn) => fn());
     };
-  }, [pushNotification]);
+  }, [pushNotification, showToast]);
 
   // Authenticated customer-specific real-time listeners
   useEffect(() => {
