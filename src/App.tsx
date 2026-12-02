@@ -2711,8 +2711,6 @@ export default function App() {
           />
         )}
 
-}
-
         {/* HEADER */}
         <header className="app-header">
           <div className="header-top-row">
