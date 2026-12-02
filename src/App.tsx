@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from 'firebase/auth';
 import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
 import { db } from './firebase';
-import { addCustomerFavorite, createWalletRequest, customerLogout, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerSession, getCustomerWallet, removeCustomerFavorite, updateCustomerProfile, type CustomerUser } from './customerApi';
+import { addCustomerFavorite, createWalletRequest, customerLogout, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerSession, getCustomerWallet, removeCustomerFavorite, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
   CartItem,
@@ -2492,7 +2492,11 @@ export default function App() {
     };
     setIsSubmittingAction(true);
     try {
-      await push(ref(db, 'feedbacks'), item);
+      const saved = await submitCustomerFeedback(cleanSubject, cleanMessage);
+      setMyFeedbacks((prev) => ({
+        ...prev,
+        [saved.feedbackId]: { ...item, id: saved.feedbackId },
+      }));
       recordRateLimitedAction(actionRateHistoryRef.current, 'FEEDBACK');
       setIsFeedbackOpen(false);
       showToast('💬 Feedback sent to Admin Helpline!', 'success');
