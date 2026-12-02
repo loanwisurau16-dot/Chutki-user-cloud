@@ -77,21 +77,6 @@ export async function sendCustomerVerificationEmail(env, user) {
   return issueToken(env, user, "VERIFY_EMAIL");
 }
 
-async function getCustomerFromBearer(request, env) {
-  const header = request.headers.get("Authorization") || "";
-  if (!header.startsWith("Bearer ")) return null;
-  const parts = header.slice(7).split(".");
-  if (parts.length !== 3) return null;
-  try {
-    const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
-    if (!payload.sub || !payload.exp || payload.exp <= Math.floor(Date.now() / 1000) || payload.role !== "customer") return null;
-    const user = await env.DB.prepare("SELECT id,name,email,role,status FROM users WHERE id=? AND role='customer' AND status='active'").bind(payload.sub).first();
-    return user || null;
-  } catch {
-    return null;
-  }
-}
-
 export async function handleCustomerEmailAuth(request, env) {
   const url = new URL(request.url);
   if (request.method === "POST" && url.pathname === "/api/auth/customer/resend-verification") {
