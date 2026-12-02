@@ -137,7 +137,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   const handleForgotPassword = async () => {
-    setAuthError('Customer email password reset is not enabled yet. Please contact Chutki support.');
+    setAuthError('Email password reset is not configured yet. Please contact Chutki support.');
   };
 
   const handleDetectSignupGPS = () => {
@@ -182,14 +182,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     const phone = signupPhone.replace(/\D/g, '').slice(0, 10);
     const address = sanitizeInputBounded(signupAddress, 200);
     const refCodeInput = sanitizeInputBounded(signupReferral.toUpperCase(), 16);
-
     if (name.length < 2) return setAuthError('Enter your full name.');
     if (!isValidIndianMobile(phone)) return setAuthError('Enter valid 10-digit mobile number!');
     if (address.length < 5) return setAuthError('Enter complete delivery address!');
     if (refCodeInput) return setAuthError('Referral rewards are temporarily unavailable during the Cloudflare migration.');
     const pwdCheck = evaluatePasswordStrength(signupPassword);
     if (!pwdCheck.valid) return setAuthError(pwdCheck.reason || 'Choose a stronger password.');
-
     setIsSubmitting(true);
     try {
       const user = await customerRegister({
@@ -208,59 +206,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   const handleGoogleSignIn = async () => {
-    setAuthError('');
-    triggerHaptic('tap');
-    setIsSubmitting(true);
-
-    const isNativeApk =
-      (typeof (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor !== 'undefined' &&
-        Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.())) ||
-      window.location.protocol === 'capacitor:' ||
-      window.location.hostname === 'localhost';
-
-    try {
-      let idToken: string | undefined;
-
-      if (isNativeApk) {
-        // Native Google Play Services Account Chooser on Android Phone
-        const { GoogleAuth } = await import('@codetrix-studio/capacitor-google-auth');
-        GoogleAuth.initialize({
-          clientId: GOOGLE_WEB_CLIENT_ID,
-          scopes: ['profile', 'email'],
-          grantOfflineAccess: true,
-        });
-        const googleUser = await GoogleAuth.signIn();
-        idToken = googleUser?.authentication?.idToken;
-
-        if (!idToken) {
-          throw new Error('Google token receive nahi hua. Kripya dobara koshish karein.');
-        }
-
-        const credential = GoogleAuthProvider.credential(idToken);
-        await signInWithCredential(auth, credential);
-      } else {
-        // Desktop / PWA Web Browser Popup
-        const provider = new GoogleAuthProvider();
-        provider.setCustomParameters({ prompt: 'select_account' });
-        await signInWithPopup(auth, provider);
-      }
-
-      const user = auth.currentUser;
-      if (user) {
-        const uid = user.uid;
-        const custRef = ref(db, `customers/${uid}`);
-        const snap = await get(custRef);
-
-        if (!snap.exists()) {
-          const myRefCode = 'GB' + uid.slice(0, 6).toUpperCase();
-          const fallbackName = sanitizeInputBounded(
-            user.displayName || user.email?.split('@')[0] || 'Gossaigaon Customer',
-            80
-          );
-          await set(custRef, {
-            name: fallbackName,
-            email: sanitizeInputBounded(user.email || '', 120),
-            phone: sanitizeInputBounded((user.phoneNumber || '').replace(/\D/g, '  const handleGoogleSignIn = async () => {
     setAuthError('');
     triggerHaptic('tap');
     setIsSubmitting(true);
