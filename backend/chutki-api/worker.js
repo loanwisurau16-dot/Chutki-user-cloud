@@ -1175,7 +1175,7 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
     if(subtotalPaise<minOrderPaise) return response({success:false,message:"Minimum order amount is ₹"+numberSetting("minOrderAmount",0)},409);
     const deliveryChargePaise=Math.max(0,Math.round(numberSetting("deliveryCharge",25)*100));
     const freeDeliveryAbovePaise=Math.max(0,Math.round(numberSetting("freeDeliveryAbove",299)*100));
-    const actualDeliveryFee=freeDeliveryAbovePaise>0&&subtotalPaise>=freeDeliveryAbovePaise?0:deliveryChargePaise;
+    const actualDeliveryFee=subtotalPaise>=freeDeliveryAbovePaise?0:deliveryChargePaise;
     const handlingFeePaise=Math.max(0,Math.round(numberSetting("handlingFee",0)*100));
     const requestedTip=Math.max(0,Math.round(Number(body.rider_tip||0)*100));
     const riderTipPaise=enabled("allowRiderTip",true)?Math.min(50000,requestedTip):0;
