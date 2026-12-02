@@ -39,7 +39,7 @@ Validation on the migration branch has passed Worker syntax, TypeScript and Vite
 
 The customer Worker source in this branch has **not** been deployed. The currently deployed Worker still lacks the new customer routes. Do not ship the new customer APK against the old Worker.
 
-The latest customer Worker source is being synchronized into the shared Worker source branch in `chutki-rider-d1`. Deployment must wait for cross-panel contract checks and Android/API smoke tests.
+The latest customer Worker source has been synchronized into `chutki-rider-d1/cloudflare-backend/src/index.js`, which is the current shared Worker source branch. Rider phone login, logout and order-location trail compatibility changes are included there and mirrored back into this repository. Deployment must wait for cross-panel contract checks and Android/API smoke tests.
 
 ## Remaining Firebase and feature gaps
 
