@@ -3189,9 +3189,10 @@ if (
         const conflict=await env.DB.prepare("SELECT id FROM users WHERE phone=? AND id<>? LIMIT 1").bind(phone,authResult.user.id).first();
         if(conflict) return response({success:false,message:"Mobile number is already in use"},409);
         const now=new Date().toISOString();
+        const referralCode="GB"+String(authResult.user.id).replace(/[^A-Za-z0-9]/g,"").slice(0,6).toUpperCase();
         await env.DB.batch([
           env.DB.prepare("UPDATE users SET name=?,phone=?,current_latitude=?,current_longitude=? WHERE id=? AND role='customer'").bind(name,phone,lat,lng,authResult.user.id),
-          env.DB.prepare("INSERT INTO customer_profiles(customer_id,address,location_link,updated_at) VALUES(?,?,?,?) ON CONFLICT(customer_id) DO UPDATE SET address=excluded.address,location_link=excluded.location_link,updated_at=excluded.updated_at").bind(authResult.user.id,address,locationLink,now)
+          env.DB.prepare("INSERT INTO customer_profiles(customer_id,address,location_link,referral_code,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(customer_id) DO UPDATE SET address=excluded.address,location_link=excluded.location_link,referral_code=COALESCE(customer_profiles.referral_code,excluded.referral_code),updated_at=excluded.updated_at").bind(authResult.user.id,address,locationLink,referralCode,now)
         ]);
         return response({success:true,message:"Profile updated"});
       } catch (error) {
@@ -3233,8 +3234,8 @@ if (
         }
         if(type==="DEPOSIT" && !/^[A-Za-z0-9]{8,40}$/.test(utr)) return response({success:false,message:"Enter a valid UTR/reference number"},400);
         if(type==="WITHDRAWAL") {
-          const account=await env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(authResult.user.id).first();
-          if(Number(account?.balance_paise||0)<amount) return response({success:false,message:"Insufficient wallet balance"},409);
+          const account=await env.DB.prepare("SELECT COALESCE((SELECT balance_paise FROM wallet_accounts WHERE customer_id=?),0)-COALESCE((SELECT SUM(amount_paise) FROM wallet_requests WHERE customer_id=? AND type='WITHDRAWAL' AND status='PENDING'),0) AS available_paise").bind(authResult.user.id,authResult.user.id).first();
+          if(Number(account?.available_paise||0)<amount) return response({success:false,message:"Insufficient available wallet balance after pending withdrawals"},409);
         }
         if(type==="DEPOSIT") {
           const duplicate=await env.DB.prepare("SELECT id FROM wallet_requests WHERE lower(utr)=lower(?) AND status IN ('PENDING','APPROVED') LIMIT 1").bind(utr).first();
