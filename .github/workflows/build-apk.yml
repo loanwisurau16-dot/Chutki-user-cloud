@@ -5,6 +5,10 @@ on:
     branches:
       - main
       - master
+      - customer-worker-api-migration
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
@@ -61,12 +65,12 @@ jobs:
         run: |
           npm run build
 
-      - name: Fresh Setup with com.gossaigaon.bazar
+      - name: Fresh Setup with com.chutki.user
         run: |
           rm -rf android capacitor.config.ts
           cat << 'EOF' > capacitor.config.json
           {
-            "appId": "com.gossaigaon.bazar",
+            "appId": "com.chutki.user",
             "appName": "Chutki",
             "webDir": "dist",
             "plugins": {
@@ -203,6 +207,6 @@ jobs:
       - name: Upload APK as Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gossaigaon-bazar-debug
+          name: chutki-user-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
