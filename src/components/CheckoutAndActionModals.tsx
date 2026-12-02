@@ -139,10 +139,6 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
       setScreenshotData('');
       setRiderTip(0);
       setDeliverySlot('EXPRESS_15');
-      setCardHolderName('');
-      setCardNumber('');
-      setCardExpiry('');
-      setCardCvv('');
       setIsSharePanelOpen(false);
       setShareCopied(false);
       setPaymentMode(defaultPayMode);
