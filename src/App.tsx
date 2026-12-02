@@ -712,8 +712,8 @@ export default function App() {
         walletBalance: Number(walletResult.balance_paise || 0) / 100,
         favorites,
         favoriteStores,
-        deleteScheduledAt: deletionResult.request?.requested_at ? Date.parse(deletionResult.request.requested_at) : null,
-        deleteAutoPurgeDays: deletionResult.request?.cancelled_at ? null : 30,
+        deleteScheduledAt: deletionResult.request?.requested_at && !deletionResult.request?.cancelled_at ? Date.parse(deletionResult.request.requested_at) : undefined,
+        deleteAutoPurgeDays: deletionResult.request?.requested_at && !deletionResult.request?.cancelled_at ? 30 : undefined,
       };
       setCustomerProfile(data);
       if (latitude !== null && longitude !== null) {
@@ -2252,7 +2252,7 @@ export default function App() {
     if (!activeUid) return;
     try {
       await cancelCustomerAccountDeletion();
-      setCustomerProfile((prev) => ({ ...(prev || {}), deleteScheduledAt: null, deleteAutoPurgeDays: null }));
+      setCustomerProfile((prev) => ({ ...(prev || {}), deleteScheduledAt: undefined, deleteAutoPurgeDays: undefined }));
 
       triggerHaptic('success');
       showToast(
