@@ -845,7 +845,9 @@ if (url.pathname === "/api/store/profile" && request.method === "GET") {
 
   try {
     const store = await env.DB.prepare(`
-      SELECT id, owner_id, name, address, latitude, longitude, status, created_at
+      SELECT id, owner_id, name, address, latitude, longitude, status, created_at,
+             phone, cuisine, upi_id, hours, image_url, location_link, admin_note,
+             approved, is_open, suspended
       FROM stores
       WHERE owner_id = ?
       LIMIT 1
@@ -1404,18 +1406,24 @@ if (
 
     const result = await env.DB.prepare(`
       SELECT
-        id,
-        customer_id,
-        status,
-        subtotal_paise,
-        delivery_fee_paise,
-        total_paise,
-        payment_status,
-        payment_method,
-        created_at,
-        updated_at
-      FROM orders
-      WHERE store_id = ?
+        o.id,
+        o.customer_id,
+        u.name AS customer_name,
+        u.phone AS customer_phone,
+        o.customer_address,
+        o.status,
+        o.subtotal_paise,
+        o.delivery_fee_paise,
+        o.total_paise,
+        o.payment_status,
+        o.payment_method,
+        o.created_at,
+        o.updated_at,
+        o.rider_id,
+        o.pickup_verified_at
+      FROM orders o
+      LEFT JOIN users u ON u.id = o.customer_id
+      WHERE o.store_id = ?
       ORDER BY created_at DESC
       LIMIT 100
     `).bind(store.id).all();
@@ -1450,6 +1458,38 @@ if (
       success: false,
       message: "Could not fetch store orders"
     }, 500);
+  }
+}
+
+// STORE: UPDATE ORDER PREPARATION STATUS. Pickup readiness remains a separate
+// operation so the store must explicitly generate and share a one-time code.
+if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const orderId = String(body.order_id || "").trim();
+    const nextStatus = String(body.status || "").trim().toLowerCase();
+    if (!orderId || !["confirmed", "preparing"].includes(nextStatus)) {
+      return response({ success: false, message: "Valid order ID and status (confirmed/preparing) required" }, 400);
+    }
+    const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    const current = await env.DB.prepare("SELECT status FROM orders WHERE id=? AND store_id=? LIMIT 1").bind(orderId, store.id).first();
+    if (!current) return response({ success: false, message: "Order not found" }, 404);
+    const allowed = nextStatus === "confirmed" ? ["placed"] : ["confirmed", "preparing"];
+    if (!allowed.includes(String(current.status || "").toLowerCase())) {
+      return response({ success: false, message: "Order cannot move to the requested status", current_status: current.status }, 409);
+    }
+    const now = new Date().toISOString();
+    const update = await env.DB.prepare("UPDATE orders SET status=?,updated_at=? WHERE id=? AND store_id=? AND status=?").bind(nextStatus, now, orderId, store.id, current.status).run();
+    if (Number(update?.meta?.changes || 0) !== 1) return response({ success: false, message: "Order changed. Refresh and retry." }, 409);
+    await env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(), orderId, authResult.user.id, current.status, nextStatus, "Store updated order preparation status", now).run();
+    return response({ success: true, order_id: orderId, status: nextStatus });
+  } catch (error) {
+    return response({ success: false, message: "Could not update order status" }, 500);
   }
 }
 
