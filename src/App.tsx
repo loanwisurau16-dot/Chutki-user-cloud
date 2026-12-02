@@ -1589,12 +1589,13 @@ export default function App() {
             address: newAddress,
           }));
           if (currentUser) {
-            await update(ref(db, `customers/${currentUser.uid}`), {
-              lat,
-              lng,
-              locationLink: link,
+            await updateCustomerProfile({
+              name: customerProfile?.name || currentUser.displayName || 'Customer',
+              phone: customerProfile?.phone || currentUser.phoneNumber || '',
               address: newAddress,
-              updatedAt: Date.now(),
+              location_link: link,
+              latitude: lat,
+              longitude: lng,
             });
           }
           showToast('📍 Exact Profile GPS Saved!', 'success');
