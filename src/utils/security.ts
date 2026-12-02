@@ -407,6 +407,10 @@ export function mapAuthErrorSafe(
   if (msg.includes('invalid-email')) {
     return 'Enter a valid email address.';
   }
+  if (mode === 'signup' && err instanceof Error && err.message.trim()) {
+    // Surface the Worker validation/error message instead of masking every API failure.
+    return err.message.slice(0, 220);
+  }
   return 'Account creation failed. Please check your details and try again.';
 }
 
