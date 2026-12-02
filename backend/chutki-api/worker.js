@@ -1180,8 +1180,8 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
       statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=? AND EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(totalPaise,now,authResult.user.id,totalPaise,checkoutId,authResult.user.id));
       statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'DEBIT',?,'Paid for Chutki multi-store order','ORDER',?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(crypto.randomUUID(),authResult.user.id,totalPaise,checkoutId,authResult.user.id,now,checkoutId,authResult.user.id));
     }
-    statements.push(env.DB.prepare("UPDATE users SET phone=? WHERE id=? AND role='customer'").bind(phone,authResult.user.id));
-    statements.push(env.DB.prepare("INSERT INTO customer_profiles(customer_id,address,location_link,updated_at) VALUES(?,?,?,?) ON CONFLICT(customer_id) DO UPDATE SET address=excluded.address,location_link=excluded.location_link,updated_at=excluded.updated_at").bind(authResult.user.id,address,String(body.location_link||"").slice(0,500),now));
+    statements.push(env.DB.prepare("UPDATE users SET phone=? WHERE id=? AND role='customer' AND EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(phone,authResult.user.id,checkoutId,authResult.user.id));
+    statements.push(env.DB.prepare("INSERT INTO customer_profiles(customer_id,address,location_link,updated_at) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?) ON CONFLICT(customer_id) DO UPDATE SET address=excluded.address,location_link=excluded.location_link,updated_at=excluded.updated_at").bind(authResult.user.id,address,String(body.location_link||"").slice(0,500),now,checkoutId,authResult.user.id));
 
     const results=await env.DB.batch(statements);
     if(Number(results[0]?.meta?.changes||0)!==1){
@@ -1229,6 +1229,15 @@ if (
         o.payment_reference,
         o.delivery_latitude,
         o.delivery_longitude,
+        o.customer_address,
+        o.customer_phone,
+        o.batch_group_id,
+        o.checkout_request_id,
+        o.delivery_slot,
+        o.discount_paise,
+        o.handling_fee_paise,
+        o.rider_tip_paise,
+        o.coupon_code,
         o.created_at,
         o.updated_at
       FROM orders o
@@ -1246,9 +1255,11 @@ if (
           product_id,
           product_name,
           quantity,
-          unit_price_paise
-        FROM order_items
-        WHERE order_id = ?
+          oi.unit_price_paise,
+          p.image_key
+        FROM order_items oi
+        LEFT JOIN products p ON p.id=oi.product_id
+        WHERE oi.order_id = ?
       `).bind(order.id).all();
 
       orders.push({
