@@ -1314,19 +1314,26 @@ if (
   try {
     const result = await env.DB.prepare(`
       SELECT
-        id,
-        store_id,
-        status,
-        subtotal_paise,
-        delivery_fee_paise,
-        total_paise,
-        payment_status,
-        payment_method,
-        created_at,
-        updated_at
-      FROM orders
-      WHERE customer_id = ?
-      ORDER BY created_at DESC
+        o.id,
+        o.store_id,
+        s.name AS store_name,
+        o.rider_id,
+        o.status,
+        o.subtotal_paise,
+        o.delivery_fee_paise,
+        o.total_paise,
+        o.payment_status,
+        o.payment_method,
+        o.transaction_id,
+        o.payment_reference,
+        o.delivery_latitude,
+        o.delivery_longitude,
+        o.created_at,
+        o.updated_at
+      FROM orders o
+      LEFT JOIN stores s ON s.id = o.store_id
+      WHERE o.customer_id = ?
+      ORDER BY o.created_at DESC
       LIMIT 50
     `).bind(authResult.user.id).all();
 
@@ -3226,7 +3233,8 @@ if (
       if (roleError) return roleError;
       try {
         const profile = await env.DB.prepare("SELECT address,location_link,referral_code,referred_by FROM customer_profiles WHERE customer_id=? LIMIT 1").bind(authResult.user.id).first();
-        return response({success:true,user:{id:authResult.user.id,name:authResult.user.name,email:authResult.user.email,phone:authResult.user.phone,role:authResult.user.role},profile:profile||null});
+        const location = await env.DB.prepare("SELECT current_latitude,current_longitude FROM users WHERE id=? AND role='customer' LIMIT 1").bind(authResult.user.id).first();
+        return response({success:true,user:{id:authResult.user.id,name:authResult.user.name,email:authResult.user.email,phone:authResult.user.phone,role:authResult.user.role},profile:profile?{...profile,latitude:location?.current_latitude??null,longitude:location?.current_longitude??null}:{address:'',location_link:'',referral_code:'',referred_by:'',latitude:location?.current_latitude??null,longitude:location?.current_longitude??null}});
       } catch (error) {
         return response({success:false,message:"Could not load customer profile"},500);
       }
@@ -3366,6 +3374,20 @@ if (
         return response({success:true,refundId:id,status:"PENDING"},201);
       } catch (error) {
         return response({success:false,message:"Could not submit refund request"},500);
+      }
+    }
+
+    // CUSTOMER: READ OWN FEEDBACK.
+    if (url.pathname === "/api/customer/feedback" && request.method === "GET") {
+      const authResult=await getAuthUser(request,env);
+      if(authResult.error) return authResult.error;
+      const roleError=checkRole(authResult.user,["customer"]);
+      if(roleError) return roleError;
+      try {
+        const rows=await env.DB.prepare("SELECT id,subject,message,status,admin_reply,created_at,updated_at FROM customer_feedback WHERE customer_id=? ORDER BY created_at DESC LIMIT 100").bind(authResult.user.id).all();
+        return response({success:true,feedback:rows.results||[]});
+      } catch (error) {
+        return response({success:false,message:"Could not load feedback"},500);
       }
     }
 
