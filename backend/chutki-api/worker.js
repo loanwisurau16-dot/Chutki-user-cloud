@@ -1210,6 +1210,7 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
       (method==="WALLET"?" AND EXISTS(SELECT 1 FROM wallet_accounts WHERE customer_id=? AND balance_paise>=?)":"")+
       (method==="UPI"?" AND NOT EXISTS(SELECT 1 FROM orders WHERE transaction_id=? AND payment_method='upi')":"");
 
+    const orderInsertSql="INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,created_at,updated_at,transaction_id,delivery_otp_hash,delivery_otp_expires_at,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot,discount_paise,handling_fee_paise,rider_tip_paise,coupon_code) SELECT ?,?,?, 'pending', "+Array(21).fill("?").join(",")+" WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)";
     const statements=[env.DB.prepare(guardSql).bind(...guardParams)];
     let firstStore=true, remainingCoupon=couponDiscountPaise;
     for(const storeId of storeIds){
@@ -1220,7 +1221,7 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
       const storeHandling=isFirst?handlingFeePaise:0;
       const storeTip=isFirst?riderTipPaise:0;
       const storeTotal=subtotal+storeDelivery+storeHandling+storeTip-storeCoupon;
-      statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,created_at,updated_at,transaction_id,delivery_otp_hash,delivery_otp_expires_at,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot,discount_paise,handling_fee_paise,rider_tip_paise,coupon_code) SELECT ?,?,?, 'pending', ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(
+      statements.push(env.DB.prepare(orderInsertSql).bind(
         orderId,authResult.user.id,storeId,subtotal,storeDelivery,storeTotal,payStatus,method.toLowerCase(),lat,lng,now,now,method==="UPI"?utr:"",deliveryOtpHash,deliveryOtpExpiresAt,checkoutId,checkoutId,address,phone,slot,storeCoupon,storeHandling,storeTip,storeCoupon?couponCode:"",checkoutId,authResult.user.id
       ));
       for(const item of priced.filter(x=>x.store_id===storeId)){
