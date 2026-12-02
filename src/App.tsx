@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { User } from 'firebase/auth';
 import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
 import { db } from './firebase';
-import { addCustomerFavorite, createCustomerOrder, createWalletRequest, customerLogout, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerPublicSettings, getCustomerSession, getCustomerWallet, removeCustomerFavorite, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
+import { addCustomerFavorite, addCustomerSavedStore, cancelCustomerAccountDeletion, createCustomerOrder, createWalletRequest, customerLogout, getCustomerAccountDeletion, getCustomerCatalog, getCustomerFeedbacks, getCustomerFavorites, getCustomerOrders, getCustomerProfile, getCustomerPublicSettings, getCustomerSavedStores, getCustomerSession, getCustomerWallet, removeCustomerFavorite, removeCustomerSavedStore, scheduleCustomerAccountDeletion, submitCustomerFeedback, updateCustomerProfile, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
   CartItem,
@@ -693,11 +693,18 @@ export default function App() {
       getCustomerOrders(),
       getCustomerFavorites(),
       getCustomerFeedbacks(),
-    ]).then(([profileResult, walletResult, ordersResult, favoritesResult, feedbackResult]) => {
+      getCustomerSavedStores(),
+      getCustomerAccountDeletion(),
+    ]).then(([profileResult, walletResult, ordersResult, favoritesResult, feedbackResult, savedStoresResult, deletionResult]) => {
       if (customerDataCancelled) return;
 
       const user = profileResult.user;
       const profile = profileResult.profile;
+      const favoriteStores: Record<string, boolean> = {};
+      for (const saved of savedStoresResult.stores || []) {
+        const storeId = String(saved.store_id || '');
+        if (storeId) favoriteStores[storeId] = true;
+      }
       const favorites: Record<string, boolean> = {};
       for (const favorite of favoritesResult.favorites || []) {
         const storeId = String(favorite.store_id || '');
@@ -718,6 +725,9 @@ export default function App() {
         lng: longitude,
         walletBalance: Number(walletResult.balance_paise || 0) / 100,
         favorites,
+        favoriteStores,
+        deleteScheduledAt: deletionResult.request?.requested_at ? Date.parse(deletionResult.request.requested_at) : null,
+        deleteAutoPurgeDays: deletionResult.request?.cancelled_at ? null : 30,
       };
       setCustomerProfile(data);
       if (latitude !== null && longitude !== null) {
@@ -1265,28 +1275,25 @@ export default function App() {
   );
 
   const toggleFavoriteStore = useCallback(
-    (storeId: string, e?: React.MouseEvent) => {
+    async (storeId: string, e?: React.MouseEvent) => {
       if (e) e.stopPropagation();
       if (!activeUid || !storeId) return;
       const currentlyFav = Boolean(customerProfile?.favoriteStores?.[storeId]);
       const storeName = stores[storeId]?.name || 'Store';
       triggerHaptic(currentlyFav ? 'tap' : 'favorite');
-
-      void set(
-        ref(db, `customers/${activeUid}/favoriteStores/${storeId}`),
-        currentlyFav ? null : true
-      )
-        .then(() => {
-          showToast(
-            currentlyFav
-              ? `Removed ${storeName} from Saved Stores`
-              : `❤️ ${storeName} saved to Favourite Stores!`,
-            'info'
-          );
-        })
-        .catch(() => {
-          showToast('Could not update saved stores. Try again.', 'danger');
+      try {
+        if (currentlyFav) await removeCustomerSavedStore(storeId);
+        else await addCustomerSavedStore(storeId);
+        setCustomerProfile((prev) => {
+          const favoriteStores = { ...(prev?.favoriteStores || {}) };
+          if (currentlyFav) delete favoriteStores[storeId];
+          else favoriteStores[storeId] = true;
+          return { ...(prev || {}), favoriteStores };
         });
+        showToast(currentlyFav ? `Removed ${storeName} from Saved Stores` : `❤️ ${storeName} saved to Favourite Stores!`, 'info');
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not update saved stores. Try again.', 'danger');
+      }
     },
     [activeUid, customerProfile?.favoriteStores, showToast, stores]
   );
@@ -2336,13 +2343,10 @@ export default function App() {
 
   const handleScheduleAccountDelete = useCallback(async () => {
     if (!activeUid) return;
-    const nowTs = Date.now();
     try {
-      await update(ref(db, `customers/${activeUid}`), {
-        deleteScheduledAt: nowTs,
-        deleteAutoPurgeDays: 30,
-        updatedAt: nowTs,
-      });
+      const result = await scheduleCustomerAccountDeletion();
+      setCustomerProfile((prev) => ({ ...(prev || {}), deleteScheduledAt: Date.now(), deleteAutoPurgeDays: 30 }));
+
       triggerHaptic('warning');
       showToast(
         '⏳ Account scheduled for auto-deletion in 30 days. You can cancel anytime before then.',
@@ -2358,13 +2362,10 @@ export default function App() {
 
   const handleCancelAccountDelete = useCallback(async () => {
     if (!activeUid) return;
-    const nowTs = Date.now();
     try {
-      await update(ref(db, `customers/${activeUid}`), {
-        deleteScheduledAt: null,
-        deleteAutoPurgeDays: null,
-        updatedAt: nowTs,
-      });
+      await cancelCustomerAccountDeletion();
+      setCustomerProfile((prev) => ({ ...(prev || {}), deleteScheduledAt: null, deleteAutoPurgeDays: null }));
+
       triggerHaptic('success');
       showToast(
         '✅ Account deletion request cancelled. Your account remains active.',
