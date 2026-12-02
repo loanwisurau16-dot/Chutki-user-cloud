@@ -1,13 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  onAuthStateChanged,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signOut,
-  type User,
-} from 'firebase/auth';
+import type { User } from 'firebase/auth';
 import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
-import { auth, db } from './firebase';
+import { db } from './firebase';
+import { customerLogout, getCustomerSession, type CustomerUser } from './customerApi';
 import type {
   AdminSettings,
   CartItem,
@@ -74,7 +69,7 @@ import {
   checkAccount30DayAutoDeleteStatus,
   prune30DayExpiredOrders,
 } from './utils/dataRetention';
-import { AuthScreen, EmailVerificationScreen } from './components/AuthScreen';
+import { AuthScreen } from './components/AuthScreen';
 import { HomeTab } from './components/HomeTab';
 import { OrdersTab } from './components/OrdersTab';
 import { WalletTab } from './components/WalletTab';
@@ -146,27 +141,10 @@ function loadSavedUsedUtrs(): string[] {
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [authVerifyTick, setAuthVerifyTick] = useState(0);
-  const [isCheckingVerification, setIsCheckingVerification] = useState(false);
-  const [isResendingVerification, setIsResendingVerification] = useState(false);
-  const [verifyResendCooldownSec, setVerifyResendCooldownSec] = useState(0);
-  const [verifyStatusMsg, setVerifyStatusMsg] = useState('');
-  const [verifyStatusErr, setVerifyStatusErr] = useState('');
-
-  const activeUserSnapshot = useMemo(() => {
-    void authVerifyTick;
-    if (!currentUser) return null;
-    if (auth.currentUser && auth.currentUser.uid === currentUser.uid) {
-      return auth.currentUser;
-    }
-    return currentUser;
-  }, [authVerifyTick, currentUser]);
 
   const activeUid = currentUser?.uid || null;
   const isLoggedIn = Boolean(currentUser);
-  const needsEmailVerification = requiresStrictEmailVerification({
-    user: activeUserSnapshot,
-  });
+  const needsEmailVerification = false;
 
   // Core Firebase states
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
@@ -578,25 +556,27 @@ export default function App() {
     }
   }, [settings]);
 
-  // Auth listener
+  // Restore the Cloudflare customer session on app startup.
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setCurrentUser(user);
-      setVerifyStatusMsg('');
-      setVerifyStatusErr('');
-      setVerifyResendCooldownSec(0);
-      setAuthReady(true);
-    });
-    return () => unsub();
+    let cancelled = false;
+    void getCustomerSession()
+      .then((user) => {
+        if (!cancelled && user) {
+          setCurrentUser({
+            uid: user.id,
+            email: user.email,
+            emailVerified: true,
+          } as User);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) customerLogout();
+      })
+      .finally(() => {
+        if (!cancelled) setAuthReady(true);
+      });
+    return () => { cancelled = true; };
   }, []);
-
-  useEffect(() => {
-    if (verifyResendCooldownSec <= 0) return undefined;
-    const timer = window.setTimeout(() => {
-      setVerifyResendCooldownSec((sec) => Math.max(0, sec - 1));
-    }, 1000);
-    return () => window.clearTimeout(timer);
-  }, [verifyResendCooldownSec]);
 
   // Refs for diffing push notifications cleanly without duplicate triggers
   const orderSnapshotRef = useRef<Record<string, OrderSnapshotState> | null>(null);
@@ -2501,20 +2481,15 @@ export default function App() {
 
   const handleLogout = () => {
     setCartItems([]);
-    try {
-      localStorage.removeItem(CART_STORAGE_KEY);
-    } catch {
-      // Ignore
-    }
+    try { localStorage.removeItem(CART_STORAGE_KEY); } catch { /* Ignore */ }
     setCustomerProfile(null);
     setCachedOrders({});
     setWalletTransactions({});
     setMyFeedbacks({});
-    if (currentUser) {
-      void signOut(auth);
-    }
+    customerLogout();
+    setCurrentUser(null);
     triggerHaptic('tap');
-    showToast('👋 Signed out successfully.', 'info');
+    showToast('Signed out successfully.', 'info');
   };
 
   // 30-Day Auto-deletion compliance check
@@ -2600,54 +2575,6 @@ export default function App() {
     );
   }, [cachedOrders, showToast]);
 
-  const handleCheckEmailVerified = async () => {
-    const targetUser = auth.currentUser || currentUser;
-    if (!targetUser) return;
-    setVerifyStatusMsg('');
-    setVerifyStatusErr('');
-    setIsCheckingVerification(true);
-    try {
-      await targetUser.reload();
-      setAuthVerifyTick((t) => t + 1);
-      if (auth.currentUser?.emailVerified) {
-        triggerHaptic('success');
-        showToast('✅ Email verified! Welcome to Chutki.', 'success');
-      } else {
-        triggerHaptic('error');
-        setVerifyStatusErr(
-          'Email is not verified yet. Open the link in your inbox or spam folder first.'
-        );
-      }
-    } catch (err) {
-      triggerHaptic('error');
-      setVerifyStatusErr(mapAuthErrorSafe(err, 'verification'));
-    } finally {
-      setIsCheckingVerification(false);
-    }
-  };
-
-  const handleResendVerificationEmail = async () => {
-    const targetUser = auth.currentUser || currentUser;
-    if (!targetUser || verifyResendCooldownSec > 0) return;
-    setVerifyStatusMsg('');
-    setVerifyStatusErr('');
-    setIsResendingVerification(true);
-    try {
-      await sendEmailVerification(targetUser);
-      triggerHaptic('success');
-      setVerifyResendCooldownSec(60);
-      setVerifyStatusMsg(
-        `Fresh verification link sent to ${targetUser.email || 'your inbox'}.`
-      );
-      showToast('📧 Verification link sent again!', 'success');
-    } catch (err) {
-      triggerHaptic('error');
-      setVerifyStatusErr(mapAuthErrorSafe(err, 'verification'));
-    } finally {
-      setIsResendingVerification(false);
-    }
-  };
-
   const handleEnablePush = async () => {
     const res = await enablePushNotifications();
     showToast(res.message, res.granted ? 'success' : 'info');
@@ -2659,17 +2586,7 @@ export default function App() {
   };
 
   const handleSendPasswordReset = async () => {
-    const targetEmail = currentUser?.email || customerProfile?.email || '';
-    if (!targetEmail) {
-      showToast('No verified account email found for reset.', 'danger');
-      return;
-    }
-    try {
-      await sendPasswordResetEmail(auth, targetEmail);
-      showToast(`📧 Password reset link sent to ${targetEmail}`, 'success');
-    } catch {
-      showToast('Could not send reset email right now. Try again shortly.', 'danger');
-    }
+    showToast('Email password reset is temporarily unavailable until Chutki configures a verified sending domain.', 'info');
   };
 
   const favCount = Object.keys(customerProfile?.favorites || {}).length;
@@ -2785,23 +2702,17 @@ export default function App() {
             detectedLat={detectedLat}
             detectedLng={detectedLng}
             detectedLocationLink={detectedLocationLink}
+            onAuthenticated={(user: CustomerUser) => {
+              setCurrentUser({
+                uid: user.id,
+                email: user.email,
+                emailVerified: true,
+              } as User);
+            }}
           />
         )}
 
-        {authReady && currentUser && needsEmailVerification && (
-          <EmailVerificationScreen
-            brandName={settings.appBrandName || 'Chutki'}
-            userEmail={activeUserSnapshot?.email || ''}
-            isChecking={isCheckingVerification}
-            isResending={isResendingVerification}
-            resendCooldownSec={verifyResendCooldownSec}
-            statusMessage={verifyStatusMsg}
-            statusError={verifyStatusErr}
-            onCheckVerified={() => void handleCheckEmailVerified()}
-            onResendVerification={() => void handleResendVerificationEmail()}
-            onLogout={handleLogout}
-          />
-        )}
+}
 
         {/* HEADER */}
         <header className="app-header">
