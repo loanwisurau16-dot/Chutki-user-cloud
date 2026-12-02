@@ -226,6 +226,10 @@ export async function submitCustomerFeedback(subject: string, message: string): 
 }
 
 
+export async function getCustomerAssignedRiders(): Promise<{ riders: Record<string, Record<string, unknown>> }> {
+  return cloudflareRequest('/api/customer/assigned-riders');
+}
+
 export async function getCustomerSavedStores(): Promise<{ stores: Array<Record<string, unknown>> }> {
   return cloudflareRequest('/api/customer/saved-stores');
 }
