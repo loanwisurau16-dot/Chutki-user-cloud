@@ -3138,6 +3138,189 @@ if (
       }
     }
 
+
+    // CUSTOMER: PUBLIC APPROVED CATALOG. Never expose pending or suspended inventory.
+    if (url.pathname === "/api/catalog" && request.method === "GET") {
+      try {
+        const [stores, products] = await Promise.all([
+          env.DB.prepare("SELECT id,name,address,latitude,longitude,phone,cuisine,hours,image_url,location_link,is_open FROM stores WHERE status='active' AND approved=1 AND suspended=0 ORDER BY name LIMIT 200").all(),
+          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,s.name AS store_name FROM products p INNER JOIN stores s ON s.id=p.store_id WHERE s.status='active' AND s.approved=1 AND s.suspended=0 AND p.active=1 AND p.available=1 AND p.admin_approved=1 AND lower(COALESCE(p.approval_status,''))='approved' AND p.stock>0 ORDER BY p.category,p.name LIMIT 1000").all()
+        ]);
+        return response({success:true,stores:stores.results||[],products:products.results||[]});
+      } catch (error) {
+        return response({success:false,message:"Could not load approved catalog"},500);
+      }
+    }
+
+    // CUSTOMER: READ OWN PROFILE.
+    if (url.pathname === "/api/customer/profile" && request.method === "GET") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      try {
+        const profile = await env.DB.prepare("SELECT address,location_link,referral_code,referred_by FROM customer_profiles WHERE customer_id=? LIMIT 1").bind(authResult.user.id).first();
+        return response({success:true,user:{id:authResult.user.id,name:authResult.user.name,email:authResult.user.email,phone:authResult.user.phone,role:authResult.user.role},profile:profile||null});
+      } catch (error) {
+        return response({success:false,message:"Could not load customer profile"},500);
+      }
+    }
+
+    // CUSTOMER: UPDATE OWN PROFILE ONLY.
+    if (url.pathname === "/api/customer/profile" && request.method === "PUT") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      try {
+        const body = await request.json();
+        const name = String(body.name||"").trim().slice(0,100);
+        const phone = String(body.phone||"").replace(/[^0-9]/g,"").slice(-10);
+        const address = String(body.address||"").trim().slice(0,500);
+        const locationLink = String(body.location_link||"").trim().slice(0,500);
+        const lat = body.latitude == null ? null : Number(body.latitude);
+        const lng = body.longitude == null ? null : Number(body.longitude);
+        if (name.length<2 || !/^[6-9][0-9]{9}$/.test(phone) || address.length<5) {
+          return response({success:false,message:"Valid name, 10-digit Indian phone and delivery address are required"},400);
+        }
+        if ((lat!==null && (!Number.isFinite(lat)||lat < -90||lat>90)) || (lng!==null && (!Number.isFinite(lng)||lng < -180||lng>180))) {
+          return response({success:false,message:"Invalid delivery coordinates"},400);
+        }
+        const conflict=await env.DB.prepare("SELECT id FROM users WHERE phone=? AND id<>? LIMIT 1").bind(phone,authResult.user.id).first();
+        if(conflict) return response({success:false,message:"Mobile number is already in use"},409);
+        const now=new Date().toISOString();
+        await env.DB.batch([
+          env.DB.prepare("UPDATE users SET name=?,phone=?,current_latitude=?,current_longitude=? WHERE id=? AND role='customer'").bind(name,phone,lat,lng,authResult.user.id),
+          env.DB.prepare("INSERT INTO customer_profiles(customer_id,address,location_link,updated_at) VALUES(?,?,?,?) ON CONFLICT(customer_id) DO UPDATE SET address=excluded.address,location_link=excluded.location_link,updated_at=excluded.updated_at").bind(authResult.user.id,address,locationLink,now)
+        ]);
+        return response({success:true,message:"Profile updated"});
+      } catch (error) {
+        return response({success:false,message:"Could not update customer profile"},500);
+      }
+    }
+
+    // CUSTOMER: WALLET BALANCE AND LEDGER. All amounts are integer paise.
+    if (url.pathname === "/api/customer/wallet" && request.method === "GET") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      try {
+        const [account,transactions,requests]=await Promise.all([
+          env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(authResult.user.id).first(),
+          env.DB.prepare("SELECT id,type,amount_paise,note,reference_type,reference_id,created_at FROM wallet_transactions WHERE customer_id=? ORDER BY created_at DESC LIMIT 100").bind(authResult.user.id).all(),
+          env.DB.prepare("SELECT id,type,amount_paise,utr,status,admin_note,created_at,updated_at FROM wallet_requests WHERE customer_id=? ORDER BY created_at DESC LIMIT 50").bind(authResult.user.id).all()
+        ]);
+        return response({success:true,balance_paise:Number(account?.balance_paise||0),transactions:transactions.results||[],requests:requests.results||[]});
+      } catch (error) {
+        return response({success:false,message:"Could not load wallet"},500);
+      }
+    }
+
+    // CUSTOMER: SUBMIT A WALLET REQUEST. Requests remain pending until Admin review.
+    if (url.pathname === "/api/customer/wallet/requests" && request.method === "POST") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      try {
+        const body=await request.json();
+        const type=String(body.type||"").toUpperCase();
+        const amount=Number(body.amount_paise);
+        const utr=String(body.utr||"").replace(/\s/g,"").slice(0,40);
+        if(!["DEPOSIT","WITHDRAWAL"].includes(type)||!Number.isSafeInteger(amount)||amount<100||amount>1000000) {
+          return response({success:false,message:"Choose a valid request type and amount between ₹1 and ₹10,000"},400);
+        }
+        if(type==="DEPOSIT" && !/^[A-Za-z0-9]{8,40}$/.test(utr)) return response({success:false,message:"Enter a valid UTR/reference number"},400);
+        if(type==="WITHDRAWAL") {
+          const account=await env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(authResult.user.id).first();
+          if(Number(account?.balance_paise||0)<amount) return response({success:false,message:"Insufficient wallet balance"},409);
+        }
+        if(type==="DEPOSIT") {
+          const duplicate=await env.DB.prepare("SELECT id FROM wallet_requests WHERE lower(utr)=lower(?) AND status IN ('PENDING','APPROVED') LIMIT 1").bind(utr).first();
+          if(duplicate) return response({success:false,message:"This UTR has already been submitted"},409);
+        }
+        const id=crypto.randomUUID();
+        await env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,status,created_at,updated_at) VALUES(?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id,authResult.user.id,type,amount,type==="DEPOSIT"?utr:"").run();
+        return response({success:true,requestId:id,status:"PENDING"},201);
+      } catch (error) {
+        return response({success:false,message:"Could not submit wallet request"},500);
+      }
+    }
+
+    // CUSTOMER: FAVORITES.
+    if (url.pathname === "/api/customer/favorites" && ["GET","POST","DELETE"].includes(request.method)) {
+      const authResult=await getAuthUser(request,env);
+      if(authResult.error) return authResult.error;
+      const roleError=checkRole(authResult.user,["customer"]);
+      if(roleError) return roleError;
+      try {
+        if(request.method==="GET") {
+          const rows=await env.DB.prepare("SELECT f.product_id,f.created_at,p.name,p.price_paise,p.mrp_paise,p.image_key,p.store_id FROM customer_favorites f INNER JOIN products p ON p.id=f.product_id WHERE f.customer_id=? AND p.active=1 ORDER BY f.created_at DESC LIMIT 300").bind(authResult.user.id).all();
+          return response({success:true,favorites:rows.results||[]});
+        }
+        const body=await request.json();
+        const productId=String(body.product_id||"").trim();
+        if(!productId) return response({success:false,message:"Product ID is required"},400);
+        if(request.method==="POST") {
+          const product=await env.DB.prepare("SELECT id FROM products WHERE id=? AND active=1 AND available=1 AND admin_approved=1 AND lower(COALESCE(approval_status,''))='approved' LIMIT 1").bind(productId).first();
+          if(!product) return response({success:false,message:"Approved product not found"},404);
+          await env.DB.prepare("INSERT OR IGNORE INTO customer_favorites(customer_id,product_id) VALUES(?,?)").bind(authResult.user.id,productId).run();
+          return response({success:true});
+        }
+        await env.DB.prepare("DELETE FROM customer_favorites WHERE customer_id=? AND product_id=?").bind(authResult.user.id,productId).run();
+        return response({success:true});
+      } catch (error) {
+        return response({success:false,message:"Could not update favorites"},500);
+      }
+    }
+
+    // CUSTOMER: REQUEST A REFUND REVIEW. No client-side wallet credit is allowed.
+    if (url.pathname === "/api/customer/refunds" && ["GET","POST"].includes(request.method)) {
+      const authResult=await getAuthUser(request,env);
+      if(authResult.error) return authResult.error;
+      const roleError=checkRole(authResult.user,["customer"]);
+      if(roleError) return roleError;
+      try {
+        if(request.method==="GET") {
+          const rows=await env.DB.prepare("SELECT id,order_id,amount_paise,reason,status,admin_note,created_at,updated_at FROM refund_requests WHERE customer_id=? ORDER BY created_at DESC LIMIT 100").bind(authResult.user.id).all();
+          return response({success:true,refunds:rows.results||[]});
+        }
+        const body=await request.json();
+        const orderId=String(body.order_id||"").trim();
+        const reason=String(body.reason||"").trim().slice(0,1000);
+        if(!orderId||reason.length<5) return response({success:false,message:"Order ID and a reason are required"},400);
+        const order=await env.DB.prepare("SELECT id,total_paise,status,payment_status FROM orders WHERE id=? AND customer_id=? LIMIT 1").bind(orderId,authResult.user.id).first();
+        if(!order) return response({success:false,message:"Order not found"},404);
+        if(!["cancelled","delivered"].includes(String(order.status).toLowerCase())) return response({success:false,message:"Refund review can be requested only for cancelled or delivered orders"},409);
+        if(String(order.payment_status).toLowerCase()==="refunded") return response({success:false,message:"This order has already been refunded"},409);
+        const id=crypto.randomUUID();
+        await env.DB.prepare("INSERT INTO refund_requests(id,order_id,customer_id,amount_paise,reason,status,created_at,updated_at) VALUES(?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id,orderId,authResult.user.id,Number(order.total_paise||0),reason).run();
+        return response({success:true,refundId:id,status:"PENDING"},201);
+      } catch (error) {
+        return response({success:false,message:"Could not submit refund request"},500);
+      }
+    }
+
+    // CUSTOMER: FEEDBACK.
+    if (url.pathname === "/api/customer/feedback" && request.method === "POST") {
+      const authResult=await getAuthUser(request,env);
+      if(authResult.error) return authResult.error;
+      const roleError=checkRole(authResult.user,["customer"]);
+      if(roleError) return roleError;
+      try {
+        const body=await request.json();
+        const subject=String(body.subject||"").trim().slice(0,120);
+        const message=String(body.message||"").trim().slice(0,2000);
+        if(subject.length<3||message.length<5) return response({success:false,message:"Subject and feedback message are required"},400);
+        const id=crypto.randomUUID();
+        await env.DB.prepare("INSERT INTO customer_feedback(id,customer_id,subject,message,status,created_at) VALUES(?,?,?,?,'OPEN',CURRENT_TIMESTAMP)").bind(id,authResult.user.id,subject,message).run();
+        return response({success:true,feedbackId:id},201);
+      } catch (error) {
+        return response({success:false,message:"Could not submit feedback"},500);
+      }
+    }
+
     return response({
       success: false,
       message: "API endpoint not found"
