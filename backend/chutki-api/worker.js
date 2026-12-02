@@ -362,6 +362,49 @@ export default {
       }
     }
 
+    // CUSTOMER GOOGLE SIGN-IN. The Worker validates Google's signed ID token and audience.
+    if (url.pathname === "/api/auth/google" && request.method === "POST") {
+      try {
+        const body = await request.json();
+        const idToken = String(body.idToken || "");
+        if (!idToken || idToken.length > 10000 || !env.GOOGLE_CLIENT_ID) {
+          return response({ success: false, message: "Google sign-in is not configured." }, 503);
+        }
+        const googleResponse = await fetch("https://oauth2.googleapis.com/tokeninfo?id_token=" + encodeURIComponent(idToken));
+        if (!googleResponse.ok) return response({ success: false, message: "Google sign-in token is invalid or expired." }, 401);
+        const claims = await googleResponse.json();
+        const issuer = String(claims.iss || "");
+        if (claims.aud !== env.GOOGLE_CLIENT_ID ||
+            !["accounts.google.com", "https://accounts.google.com"].includes(issuer) ||
+            String(claims.email_verified) !== "true" ||
+            !claims.sub || !claims.email) {
+          return response({ success: false, message: "Google account could not be verified." }, 401);
+        }
+
+        const email = String(claims.email).trim().toLowerCase();
+        const name = String(claims.name || claims.given_name || email.split("@")[0]).trim().slice(0, 100);
+        let user = await env.DB.prepare("SELECT id,email,name,role,status,token_version FROM users WHERE lower(email)=? LIMIT 1").bind(email).first();
+        if (user && (user.role !== "customer" || user.status !== "active")) {
+          return response({ success: false, message: "This email is already registered for a different Chutki role." }, 403);
+        }
+        if (!user) {
+          const id = crypto.randomUUID();
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO users(id,email,password_hash,name,phone,role,status,email_verified_at,email_verification_required) VALUES(?,?,NULL,?,NULL,'customer','active',CURRENT_TIMESTAMP,0)").bind(id,email,name),
+            env.DB.prepare("INSERT INTO customer_profiles(customer_id,address,location_link,referral_code,updated_at) VALUES(?,'','',?,CURRENT_TIMESTAMP)").bind(id,"GB"+id.replace(/[^A-Za-z0-9]/g,"").slice(0,6).toUpperCase())
+          ]);
+          user = { id, email, name, role: "customer", status: "active", token_version: 0 };
+        } else {
+          await env.DB.prepare("UPDATE users SET email_verified_at=COALESCE(email_verified_at,CURRENT_TIMESTAMP),email_verification_required=0 WHERE id=? AND role='customer'").bind(user.id).run();
+          await env.DB.prepare("INSERT OR IGNORE INTO customer_profiles(customer_id,address,location_link,referral_code,updated_at) VALUES(?,'','',?,CURRENT_TIMESTAMP)").bind(user.id,"GB"+String(user.id).replace(/[^A-Za-z0-9]/g,"").slice(0,6).toUpperCase()).run();
+        }
+        const token = await makeToken(user, env.JWT_SECRET);
+        return response({ success: true, token, expiresIn: 7200, user: { id: user.id, name: user.name, email: user.email, role: "customer" } });
+      } catch {
+        return response({ success: false, message: "Google sign-in failed." }, 500);
+      }
+    }
+
     // CUSTOMER LOGIN
     if (url.pathname === "/api/auth/login" && request.method === "POST") {
       try {
