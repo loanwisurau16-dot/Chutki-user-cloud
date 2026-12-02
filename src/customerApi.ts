@@ -235,3 +235,17 @@ export async function resetCustomerPassword(token: string, password: string): Pr
     body: { token, password },
   });
 }
+
+
+export async function customerGoogleLogin(idToken: string): Promise<CustomerUser> {
+  const result = await cloudflareRequest<AuthResponse>('/api/auth/google', {
+    method: 'POST',
+    token: null,
+    body: { idToken },
+  });
+  if (!result.token || result.user?.role !== 'customer') {
+    throw new Error('Google account does not have Customer access.');
+  }
+  setCustomerToken(result.token);
+  return { ...result.user, role: 'customer' };
+}
