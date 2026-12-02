@@ -1,4 +1,4 @@
-import { handleCustomerEmailAuth } from "./customer-email-auth.js";
+import { handleCustomerEmailAuth, sendCustomerVerificationEmail } from "./customer-email-auth.js";
 
 const encoder = new TextEncoder();
 
@@ -317,10 +317,22 @@ export default {
           VALUES (?, ?, ?, ?, ?, 'customer', 'active', 1)
         `).bind(id, email, storedHash, name, phone || null).run();
 
+        let emailVerificationSent = false;
+        try {
+          await sendCustomerVerificationEmail(env, { id, name, email });
+          emailVerificationSent = true;
+        } catch {
+          // Account remains pending verification; the customer can safely retry email delivery.
+        }
+
         return response({
           success: true,
-          message: "Customer registered successfully",
-          userId: id
+          message: emailVerificationSent
+            ? "Customer registered. Check your email to verify the account."
+            : "Customer registered. Email delivery is pending; request another verification email.",
+          userId: id,
+          emailVerificationRequired: true,
+          emailVerificationSent
         }, 201);
 
       } catch (error) {
