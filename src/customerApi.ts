@@ -175,6 +175,7 @@ export async function createWalletRequest(input: {
   type: 'DEPOSIT' | 'WITHDRAWAL';
   amount_paise: number;
   utr?: string;
+  payout_upi_id?: string;
 }): Promise<{ requestId: string; status: string }> {
   return cloudflareRequest('/api/customer/wallet/requests', { method: 'POST', body: input });
 }
