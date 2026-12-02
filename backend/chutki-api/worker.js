@@ -1201,12 +1201,12 @@ if (url.pathname === "/api/orders" && request.method === "POST") {
     const payStatus=method==="WALLET"?"paid":method==="UPI"?"pending_verification":"pending";
     const storeMarks=storeIds.map(()=>"?").join(",");
     const productGuard=priced.map(()=>"(id=? AND store_id=? AND stock>=?)").join(" OR ");
-    const guardParams=[checkoutId,authResult.user.id,key,method.toLowerCase(),method==="UPI"?utr:"",totalPaise,now,...storeIds,storeIds.length];
+    const guardParams=[checkoutId,authResult.user.id,key,method.toLowerCase(),method==="UPI"?utr:"",totalPaise,cashbackPaise,now,...storeIds,storeIds.length];
     for(const item of priced) guardParams.push(item.product_id,item.store_id,item.quantity);
     guardParams.push(priced.length);
     if(method==="WALLET") guardParams.push(authResult.user.id,totalPaise);
     if(method==="UPI") guardParams.push(utr);
-    const guardSql="INSERT INTO customer_checkout_requests(id,customer_id,idempotency_key,payment_method,transaction_id,total_paise,created_at) SELECT ?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM stores WHERE id IN ("+storeMarks+") AND status='active' AND approved=1 AND suspended=0 AND is_open=1)=? AND (SELECT COUNT(*) FROM products WHERE active=1 AND available=1 AND admin_approved=1 AND lower(COALESCE(approval_status,''))='approved' AND ("+productGuard+"))=?"+
+    const guardSql="INSERT INTO customer_checkout_requests(id,customer_id,idempotency_key,payment_method,transaction_id,total_paise,cashback_paise,created_at) SELECT ?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM stores WHERE id IN ("+storeMarks+") AND status='active' AND approved=1 AND suspended=0 AND is_open=1)=? AND (SELECT COUNT(*) FROM products WHERE active=1 AND available=1 AND admin_approved=1 AND lower(COALESCE(approval_status,''))='approved' AND ("+productGuard+"))=?"+
       (method==="WALLET"?" AND EXISTS(SELECT 1 FROM wallet_accounts WHERE customer_id=? AND balance_paise>=?)":"")+
       (method==="UPI"?" AND NOT EXISTS(SELECT 1 FROM orders WHERE transaction_id=? AND payment_method='upi')":"");
 
