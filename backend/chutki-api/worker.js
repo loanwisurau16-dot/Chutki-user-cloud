@@ -3489,6 +3489,58 @@ if (
       }
     }
 
+
+    // CUSTOMER: SAVED STORES (D1 only; customer can mutate only own rows).
+    if (url.pathname === "/api/customer/saved-stores" && ["GET","POST","DELETE"].includes(request.method)) {
+      const authResult=await getAuthUser(request,env);
+      if(authResult.error) return authResult.error;
+      const roleError=checkRole(authResult.user,["customer"]);
+      if(roleError) return roleError;
+      try {
+        if(request.method==="GET") {
+          const rows=await env.DB.prepare("SELECT f.store_id,f.created_at,s.name,s.address,s.image_key,s.latitude,s.longitude FROM customer_store_favorites f INNER JOIN stores s ON s.id=f.store_id WHERE f.customer_id=? AND s.status='active' AND s.approved=1 AND s.suspended=0 ORDER BY f.created_at DESC LIMIT 200").bind(authResult.user.id).all();
+          return response({success:true,stores:rows.results||[]});
+        }
+        const body=await request.json();
+        const storeId=String(body.store_id||"").trim();
+        if(!storeId) return response({success:false,message:"Store ID is required"},400);
+        if(request.method==="POST") {
+          const store=await env.DB.prepare("SELECT id FROM stores WHERE id=? AND status='active' AND approved=1 AND suspended=0 LIMIT 1").bind(storeId).first();
+          if(!store) return response({success:false,message:"Approved store not found"},404);
+          await env.DB.prepare("INSERT OR IGNORE INTO customer_store_favorites(customer_id,store_id) VALUES(?,?)").bind(authResult.user.id,storeId).run();
+        } else {
+          await env.DB.prepare("DELETE FROM customer_store_favorites WHERE customer_id=? AND store_id=?").bind(authResult.user.id,storeId).run();
+        }
+        return response({success:true});
+      } catch(error) {
+        return response({success:false,message:"Could not update saved stores"},500);
+      }
+    }
+
+    // CUSTOMER: ACCOUNT DELETION REQUEST (30-day grace period; no client-side record deletion).
+    if (url.pathname === "/api/customer/account-deletion" && ["GET","POST","DELETE"].includes(request.method)) {
+      const authResult=await getAuthUser(request,env);
+      if(authResult.error) return authResult.error;
+      const roleError=checkRole(authResult.user,["customer"]);
+      if(roleError) return roleError;
+      try {
+        if(request.method==="GET") {
+          const row=await env.DB.prepare("SELECT requested_at,scheduled_for,cancelled_at FROM customer_account_deletion_requests WHERE customer_id=? LIMIT 1").bind(authResult.user.id).first();
+          return response({success:true,request:row||null});
+        }
+        if(request.method==="DELETE") {
+          await env.DB.prepare("UPDATE customer_account_deletion_requests SET cancelled_at=? WHERE customer_id=? AND cancelled_at IS NULL").bind(new Date().toISOString(),authResult.user.id).run();
+          return response({success:true,message:"Account deletion request cancelled"});
+        }
+        const now=new Date();
+        const scheduled=new Date(now.getTime()+30*24*60*60*1000);
+        await env.DB.prepare("INSERT INTO customer_account_deletion_requests(customer_id,requested_at,scheduled_for,cancelled_at) VALUES(?,?,?,NULL) ON CONFLICT(customer_id) DO UPDATE SET requested_at=excluded.requested_at,scheduled_for=excluded.scheduled_for,cancelled_at=NULL").bind(authResult.user.id,now.toISOString(),scheduled.toISOString()).run();
+        return response({success:true,scheduled_for:scheduled.toISOString()});
+      } catch(error) {
+        return response({success:false,message:"Could not update account deletion request"},500);
+      }
+    }
+
     return response({
       success: false,
       message: "API endpoint not found"
