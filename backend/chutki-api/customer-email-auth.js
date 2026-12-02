@@ -73,6 +73,10 @@ async function issueToken(env, user, purpose) {
   return { sent: true };
 }
 
+export async function sendCustomerVerificationEmail(env, user) {
+  return issueToken(env, user, "VERIFY_EMAIL");
+}
+
 async function getCustomerFromBearer(request, env) {
   const header = request.headers.get("Authorization") || "";
   if (!header.startsWith("Bearer ")) return null;
