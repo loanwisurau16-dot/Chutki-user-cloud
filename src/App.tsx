@@ -52,7 +52,6 @@ import {
   sanitizeInputBounded,
   sanitizeStoredCartItems,
   stripForbiddenKeysDeep,
-  validatePaymentCard,
   validateScreenshotPayload,
   validateUpiUtr,
 } from './utils/security';
@@ -463,7 +462,6 @@ export default function App() {
 
   const allowCod = settings.allowCod !== false;
   const allowUpi = settings.allowUpi !== false;
-  const allowCardPayment = settings.allowCardPayment !== false;
   const allowWalletPayment = settings.allowWalletPayment !== false;
   const allowCoupons = settings.allowCoupons !== false;
   const allowVoiceSearch = settings.allowVoiceSearch !== false;
@@ -1681,17 +1679,13 @@ export default function App() {
   const handlePlaceOrder = async (payload: {
     address: string;
     phone: string;
-    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET';
+    paymentMode: 'COD' | 'UPI' | 'WALLET';
     utr: string;
     screenshotData: string;
     appliedDiscount: number;
     appliedCouponCode: string;
     riderTip: number;
     deliverySlot: string;
-    cardHolderName?: string;
-    cardNumber?: string;
-    cardExpiry?: string;
-    cardCvv?: string;
   }) => {
     if (isPlacingOrder || !activeUid) return;
     if (maintenanceMode) {
@@ -1704,11 +1698,6 @@ export default function App() {
       showToast('Cart is empty!', 'danger');
       return;
     }
-    if (payload.paymentMode === 'CARD') {
-      showToast('Card gateway abhi connected nahi hai. COD, UPI ya Wallet choose karein.', 'danger');
-      return;
-    }
-
     const { safeCart, tamperedCount, removedCount } = reconcileCartWithCatalog(cartItems, stores, allMenus);
     if (tamperedCount || removedCount) {
       setCartItems(safeCart);
@@ -3033,7 +3022,6 @@ export default function App() {
           customDeliverySlots={customDeliverySlots}
           allowCod={allowCod}
           allowUpi={allowUpi}
-          allowCardPayment={false}
           allowWalletPayment={allowWalletPayment}
           allowCoupons={allowCoupons}
           cmsCouponCode={cmsCouponCode}
