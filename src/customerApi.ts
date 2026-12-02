@@ -275,3 +275,8 @@ export async function customerGoogleLogin(idToken: string): Promise<CustomerUser
 export async function getCustomerFeedbacks(): Promise<{ feedback: Array<Record<string, unknown>> }> {
   return cloudflareRequest('/api/customer/feedback');
 }
+
+
+export async function getCustomerPublicSettings(): Promise<{ settings: Record<string, unknown> }> {
+  return cloudflareRequest('/api/public-settings', { token: null });
+}
