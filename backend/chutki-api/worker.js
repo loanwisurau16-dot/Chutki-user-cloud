@@ -3165,6 +3165,18 @@ if (
     }
 
 
+    // CUSTOMER: PUBLIC SETTINGS. Only the Admin-approved public projection is exposed.
+    if (url.pathname === "/api/public-settings" && request.method === "GET") {
+      try {
+        const row = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first();
+        let settings = {};
+        try { settings = row?.value_json ? JSON.parse(row.value_json) : {}; } catch { settings = {}; }
+        return response({success:true,settings:settings&&typeof settings==="object"&&!Array.isArray(settings)?settings:{}});
+      } catch (error) {
+        return response({success:false,message:"Could not load public settings"},500);
+      }
+    }
+
     // CUSTOMER: PUBLIC APPROVED CATALOG. Never expose pending or suspended inventory.
     if (url.pathname === "/api/catalog" && request.method === "GET") {
       try {
