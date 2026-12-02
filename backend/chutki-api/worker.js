@@ -289,6 +289,10 @@ export default {
         const email = String(body.email || "").trim().toLowerCase();
         const password = String(body.password || "");
         const phone = String(body.phone || "").trim();
+        const address = String(body.address || "").trim().slice(0, 500);
+        const locationLink = String(body.location_link || "").trim().slice(0, 500);
+        const latitude = body.latitude == null ? null : Number(body.latitude);
+        const longitude = body.longitude == null ? null : Number(body.longitude);
 
         if (!name || !email || password.length < 10) {
           return response({
@@ -301,8 +305,12 @@ export default {
           return response({ success: false, message: "Invalid email" }, 400);
         }
 
-        if (name.length > 100 || email.length > 254 || phone.length > 20) {
+        if (name.length > 100 || email.length > 254 || phone.length > 20 || address.length > 500 || locationLink.length > 500) {
           return response({ success: false, message: "Input too long" }, 400);
+        }
+        if ((latitude !== null && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) ||
+            (longitude !== null && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180))) {
+          return response({ success: false, message: "Invalid delivery coordinates" }, 400);
         }
 
         const id = crypto.randomUUID();
@@ -316,6 +324,10 @@ export default {
           (id, email, password_hash, name, phone, role, status, email_verification_required)
           VALUES (?, ?, ?, ?, ?, 'customer', 'active', 1)
         `).bind(id, email, storedHash, name, phone || null).run();
+
+        await env.DB.prepare(
+          "INSERT INTO customer_profiles(customer_id,address,location_link,referral_code,updated_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)"
+        ).bind(id, address, locationLink, "GB" + id.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase()).run();
 
         let emailVerificationSent = false;
         try {
