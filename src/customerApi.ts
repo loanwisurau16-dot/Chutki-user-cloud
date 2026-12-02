@@ -93,6 +93,10 @@ export async function customerRegister(input: {
       email: input.email.trim().toLowerCase(),
       phone: input.phone.replace(/\D/g, '').slice(-10),
       password: input.password,
+      address: input.address.trim(),
+      location_link: input.location_link || '',
+      latitude: input.latitude ?? null,
+      longitude: input.longitude ?? null,
     },
   });
 
