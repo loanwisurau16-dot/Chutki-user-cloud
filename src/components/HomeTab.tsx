@@ -383,7 +383,7 @@ export const HomeTab: React.FC<HomeTabProps> = ({
                   item={item}
                   qtyInCart={getItemQuantityInCart(item.itemId, item.storeId)}
                   isFavorite={Boolean(favorites?.[`${item.storeId}___${item.itemId}`])}
-                  isStoreOpen
+                  isStoreOpen={approvedStores.find(([storeId]) => storeId === item.storeId)?.[1].isOpen !== false}
                   showStockBadge={showStockBadges}
                   enforceStockLimits={enforceStockLimits}
                   onToggleFavorite={onToggleFavorite}
