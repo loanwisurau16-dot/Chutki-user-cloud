@@ -211,6 +211,7 @@ export default function App() {
   const prevUidForSnapshotRef = useRef<string | null>(null);
   const lastBackPressRef = useRef(0);
   const lastWithdrawAtRef = useRef(0);
+  const lastCatalogSyncErrorRef = useRef('');
   const actionRateHistoryRef = useRef<Record<string, number[]>>({});
   const pendingSharedCartTokenRef = useRef<string | null>(
     typeof window !== 'undefined'
@@ -590,6 +591,12 @@ export default function App() {
         if (!cancelled && error instanceof Error && /401|403|session/i.test(error.message)) {
           cloudflareSession.clear();
           setCurrentUser(null);
+        } else if (!cancelled) {
+          const message = error instanceof Error ? error.message : 'Unknown catalog sync error';
+          if (message !== lastCatalogSyncErrorRef.current) {
+            lastCatalogSyncErrorRef.current = message;
+            showToast(`Catalog sync failed: ${message}`, 'danger');
+          }
         }
       } finally {
         inFlight = false;
