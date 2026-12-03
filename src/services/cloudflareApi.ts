@@ -99,8 +99,10 @@ export async function customerLogin(email: string, password: string) {
   if (result.user?.role !== "customer" || !result.token) {
     throw new CloudflareApiError("Ye account Customer role ka nahi hai.", 403);
   }
-  cloudflareSession.set(result.token, result.user);
-  return result;
+  // Login API compatibility: older Worker responses returned id but omitted uid.
+  const normalizedUser = { ...result.user, uid: result.user.uid || result.user.id };
+  cloudflareSession.set(result.token, normalizedUser);
+  return { ...result, user: normalizedUser };
 }
 
 export async function customerRegister(input: {
