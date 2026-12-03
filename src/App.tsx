@@ -568,7 +568,9 @@ export default function App() {
     let cancelled = false;
     let inFlight = false;
     const syncCustomer = async () => {
-      if (inFlight || cancelled) return;
+      // Avoid full D1 bootstrap reads while the app is backgrounded or offline.
+      // The visibility/online listeners below trigger an immediate refresh on return.
+      if (inFlight || cancelled || document.visibilityState !== 'visible' || !navigator.onLine) return;
       inFlight = true;
       try {
         const snapshot = await getCustomerBootstrap();
@@ -602,11 +604,19 @@ export default function App() {
         inFlight = false;
       }
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void syncCustomer();
+    };
+    const onOnline = () => void syncCustomer();
     void syncCustomer();
     const timer = window.setInterval(() => void syncCustomer(), 15000);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', onOnline);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnline);
       ordersHydratedRef.current = false;
     };
   }, [currentUser?.uid]);
