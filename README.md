@@ -1,3 +1,7 @@
-# Chutki Customer App
+# Chutki Customer Cloud (Legacy Copy)
 
-Customer application source transferred from `Chutki-User-v1` as the starting point for the Cloudflare Worker + shared D1 migration. Legacy Firebase integration is still present in this baseline and must be removed only after equivalent Worker endpoints are implemented and tested.
+This repository is a legacy Firebase-era copy and is not the canonical Customer app source.
+
+**Canonical Customer app:** https://github.com/loanwisurau16-dot/Chutki-User-v1
+
+The canonical repository uses the shared Cloudflare Worker (`chutki-api`) and the existing `chutki-production` D1 database. Do not build or deploy this legacy copy for production.
