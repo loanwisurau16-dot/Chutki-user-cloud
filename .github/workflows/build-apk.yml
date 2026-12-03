@@ -61,12 +61,12 @@ jobs:
         run: |
           npm run build
 
-      - name: Fresh Setup with com.gossaigaon.bazar
+      - name: Fresh Setup with com.chutki.user
         run: |
           rm -rf android capacitor.config.ts
           cat << 'EOF' > capacitor.config.json
           {
-            "appId": "com.gossaigaon.bazar",
+            "appId": "com.chutki.user",
             "appName": "Chutki",
             "webDir": "dist",
             "plugins": {
