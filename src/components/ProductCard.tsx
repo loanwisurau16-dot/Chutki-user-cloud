@@ -1,7 +1,6 @@
 import React from 'react';
 import type { MenuItem } from '../types/bazar';
 import { formatDistanceKmLabel, getProductStockInfo } from '../utils/bazarLogic';
-import { DEFAULT_PRODUCT_IMG } from '../utils/imageUtils';
 
 interface ProductCardProps {
   item: MenuItem;
@@ -64,17 +63,38 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       </button>
 
       <div className="qc-img-wrap" onClick={() => onOpenDetail(item.storeId, item.itemId)}>
-        <img
-          src={item.imageUrl || DEFAULT_PRODUCT_IMG}
-          className="qc-img"
-          loading="lazy"
-          onError={(e) => {
-            if (e.currentTarget.src !== DEFAULT_PRODUCT_IMG) {
-              e.currentTarget.src = DEFAULT_PRODUCT_IMG;
-            }
-          }}
-          alt={item.name}
-        />
+        {item.imageUrl ? (
+          <>
+            <img
+              src={item.imageUrl}
+              className="qc-img"
+              loading="lazy"
+              onError={(e) => {
+                e.currentTarget.style.display = 'none';
+                const placeholder = e.currentTarget.parentElement?.querySelector<HTMLElement>('.qc-img-placeholder');
+                if (placeholder) placeholder.style.display = 'flex';
+              }}
+              alt={item.name}
+            />
+            <div
+              className="qc-img-placeholder"
+              role="img"
+              aria-label={`No image available for ${item.name}`}
+              style={{ display: 'none', minHeight: 150, alignItems: 'center', justifyContent: 'center', padding: 12, color: '#64748b', background: '#f1f5f9', textAlign: 'center' }}
+            >
+              Image unavailable
+            </div>
+          </>
+        ) : (
+          <div
+            className="qc-img-placeholder"
+            role="img"
+            aria-label={`No image uploaded for ${item.name}`}
+            style={{ display: 'flex', minHeight: 150, alignItems: 'center', justifyContent: 'center', padding: 12, color: '#64748b', background: '#f1f5f9', textAlign: 'center' }}
+          >
+            No product image
+          </div>
+        )}
       </div>
 
       <div
