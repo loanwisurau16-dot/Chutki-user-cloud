@@ -706,8 +706,7 @@ export default function App() {
       if (
         store &&
         store.approved === true &&
-        store.suspended !== true &&
-        store.isOpen !== false
+        store.suspended !== true
       ) {
         Object.entries(storeItems || {}).forEach(([itemId, item]) => {
           if (item.available !== false && item.adminApproved === true) {
