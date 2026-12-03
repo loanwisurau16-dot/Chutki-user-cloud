@@ -1,13 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  onAuthStateChanged,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import { get, onValue, push, ref, runTransaction, set, update } from 'firebase/database';
-import { auth, db } from './firebase';
+import { cloudflareRequest, cloudflareSession, customerAction, getCustomerBootstrap, type CloudflareUser, type CustomerBootstrap } from './services/cloudflareApi';
 import type {
   AdminSettings,
   CartItem,
@@ -51,10 +43,8 @@ import {
   evaluateActionRateLimit,
   evaluateOrderFraudShield,
   evaluateWalletWithdrawalSafety,
-  mapAuthErrorSafe,
   reconcileCartWithCatalog,
   recordRateLimitedAction,
-  requiresStrictEmailVerification,
   sanitizeInputBounded,
   sanitizeStoredCartItems,
   stripForbiddenKeysDeep,
@@ -74,7 +64,7 @@ import {
   checkAccount30DayAutoDeleteStatus,
   prune30DayExpiredOrders,
 } from './utils/dataRetention';
-import { AuthScreen, EmailVerificationScreen } from './components/AuthScreen';
+import { AuthScreen } from './components/AuthScreen';
 import { HomeTab } from './components/HomeTab';
 import { OrdersTab } from './components/OrdersTab';
 import { WalletTab } from './components/WalletTab';
@@ -104,6 +94,7 @@ interface ToastItem {
 const CART_STORAGE_KEY = 'gb_ultra_cart';
 const USED_UTRS_STORAGE_KEY = 'gb_used_utrs';
 const TIMELINE_TS_STORAGE_KEY = 'gb_order_timeline_ts_v1';
+const CHECKOUT_ATTEMPT_STORAGE_KEY = 'gb_checkout_attempt_v1';
 
 function loadSavedTimelineTimestamps(): Record<string, Record<string, number>> {
   try {
@@ -144,31 +135,14 @@ function loadSavedUsedUtrs(): string[] {
 }
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [currentUser, setCurrentUser] = useState<(CloudflareUser & { displayName?: string; emailVerified?: boolean }) | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [authVerifyTick, setAuthVerifyTick] = useState(0);
-  const [isCheckingVerification, setIsCheckingVerification] = useState(false);
-  const [isResendingVerification, setIsResendingVerification] = useState(false);
-  const [verifyResendCooldownSec, setVerifyResendCooldownSec] = useState(0);
-  const [verifyStatusMsg, setVerifyStatusMsg] = useState('');
-  const [verifyStatusErr, setVerifyStatusErr] = useState('');
-
-  const activeUserSnapshot = useMemo(() => {
-    void authVerifyTick;
-    if (!currentUser) return null;
-    if (auth.currentUser && auth.currentUser.uid === currentUser.uid) {
-      return auth.currentUser;
-    }
-    return currentUser;
-  }, [authVerifyTick, currentUser]);
+  const activeUserSnapshot = currentUser;
 
   const activeUid = currentUser?.uid || null;
   const isLoggedIn = Boolean(currentUser);
-  const needsEmailVerification = requiresStrictEmailVerification({
-    user: activeUserSnapshot,
-  });
 
-  // Core Firebase states
+  // Customer state loaded from Cloudflare D1
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
   const [stores, setStores] = useState<Record<string, Store>>({});
   const [allMenus, setAllMenus] = useState<
@@ -232,6 +206,9 @@ export default function App() {
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastCounter = useRef(0);
+  const orderSnapshotRef = useRef<Record<string, OrderSnapshotState> | null>(null);
+  const ordersHydratedRef = useRef(false);
+  const prevUidForSnapshotRef = useRef<string | null>(null);
   const lastBackPressRef = useRef(0);
   const lastWithdrawAtRef = useRef(0);
   const actionRateHistoryRef = useRef<Record<string, number[]>>({});
@@ -578,178 +555,55 @@ export default function App() {
     }
   }, [settings]);
 
-  // Auth listener
+  // Restore the Cloudflare JWT session; all customer state is read from the shared D1 API.
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setCurrentUser(user);
-      setVerifyStatusMsg('');
-      setVerifyStatusErr('');
-      setVerifyResendCooldownSec(0);
-      setAuthReady(true);
-    });
-    return () => unsub();
+    const saved = cloudflareSession.getUser();
+    if (saved?.role === 'customer') setCurrentUser({ ...saved, displayName: saved.name, emailVerified: true });
+    setAuthReady(true);
   }, []);
 
   useEffect(() => {
-    if (verifyResendCooldownSec <= 0) return undefined;
-    const timer = window.setTimeout(() => {
-      setVerifyResendCooldownSec((sec) => Math.max(0, sec - 1));
-    }, 1000);
-    return () => window.clearTimeout(timer);
-  }, [verifyResendCooldownSec]);
-
-  // Refs for diffing push notifications cleanly without duplicate triggers
-  const orderSnapshotRef = useRef<Record<string, OrderSnapshotState> | null>(null);
-  const ordersHydratedRef = useRef<boolean>(false);
-  const prevUidForSnapshotRef = useRef<string | null>(null);
-  const walletKeysRef = useRef<Set<string> | null>(null);
-  const lastAnnouncementRef = useRef<string | null>(null);
-
-  // Global public real-time RTDB listeners (syncs live stores, menus, settings)
-  useEffect(() => {
-    const unsubs: Array<() => void> = [];
-
-    unsubs.push(
-      onValue(ref(db, 'admin/settings'), (snap) => {
-        const s = snap.val() as AdminSettings | null;
-        if (s && Object.keys(s).length > 0) {
-          setSettings((prev) => ({ ...DEFAULT_ADMIN_SETTINGS, ...prev, ...s }));
-          const activeAnn =
-            s.announcementActive && s.announcementText ? s.announcementText : '';
-          if (
-            lastAnnouncementRef.current !== null &&
-            activeAnn &&
-            activeAnn !== lastAnnouncementRef.current
-          ) {
-            pushNotification(
-              {
-                id: `promo_${Date.now()}`,
-                title: '📢 Chutki Offer Alert',
-                body: activeAnn,
-                tag: 'gb-announcement',
-                type: 'PROMO',
-                targetTab: 'home',
-                createdAt: Date.now(),
-                read: false,
-              },
-              true
-            );
-          }
-          lastAnnouncementRef.current = activeAnn;
-        }
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, 'restaurants'), (snap) => {
-        const val = snap.val() as Record<string, Store> | null;
-        if (val && Object.keys(val).length > 0) {
-          setStores(val);
-        }
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, 'menus'), (snap) => {
-        const val = snap.val() as Record<
-          string,
-          Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>
-        > | null;
-        if (val && Object.keys(val).length > 0) {
-          setAllMenus(val);
-        }
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, 'deliveryPartners'), (snap) => {
-        const val = snap.val() as Record<string, DeliveryPartner> | null;
-        if (val && Object.keys(val).length > 0) {
-          setDeliveryPartners(val);
-        }
-      })
-    );
-
-    return () => {
-      unsubs.forEach((fn) => fn());
-    };
-  }, [pushNotification]);
-
-  // Authenticated customer-specific real-time listeners
-  useEffect(() => {
-    if (!currentUser || needsEmailVerification) return;
-    const uid = currentUser.uid;
-    orderSnapshotRef.current = null;
-    walletKeysRef.current = null;
-
-    const unsubs: Array<() => void> = [];
-
-    unsubs.push(
-      onValue(ref(db, `customers/${uid}`), (snap) => {
-        const data = (snap.val() || {}) as CustomerProfile;
-        if (!data.referralCode) {
-          const code = 'GB' + uid.slice(0, 6).toUpperCase();
-          void set(ref(db, `customers/${uid}/referralCode`), code);
-          data.referralCode = code;
-        }
-        setCustomerProfile(data);
-        if (data.lat && data.lng) {
-          setDetectedLat(data.lat);
-          setDetectedLng(data.lng);
-          setDetectedLocationLink(data.locationLink || '');
-        }
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, `walletTransactions/${uid}`), (snap) => {
-        const txMap = (snap.val() || {}) as Record<string, WalletTransaction>;
-        setWalletTransactions(txMap);
-
-        const keys = new Set(Object.keys(txMap));
-        if (walletKeysRef.current !== null) {
-          const newAlerts = detectWalletNotificationEvents(
-            walletKeysRef.current,
-            txMap
-          );
-          newAlerts.forEach((n) => pushNotification(n, true));
-        }
-        walletKeysRef.current = keys;
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, 'feedbacks'), (snap) => {
-        const allFb = (snap.val() || {}) as Record<string, FeedbackItem>;
-        const mine: Record<string, FeedbackItem> = {};
-        Object.entries(allFb).forEach(([id, f]) => {
-          if (f.uid === uid) mine[id] = f;
-        });
-        setMyFeedbacks(mine);
-      })
-    );
-
-    unsubs.push(
-      onValue(ref(db, 'orders'), (snap) => {
-        const allOrd = (snap.val() || {}) as Record<
-          string,
-          Omit<OrderRecord, 'orderId'>
-        >;
-        const mine: Record<string, Omit<OrderRecord, 'orderId'>> = {};
-        Object.entries(allOrd).forEach(([id, o]) => {
-          if (o.customerUid === uid) mine[id] = o;
-        });
+    if (!currentUser?.uid) return;
+    let cancelled = false;
+    let inFlight = false;
+    const syncCustomer = async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      try {
+        const snapshot = await getCustomerBootstrap();
+        if (cancelled) return;
+        const profile = snapshot.profile as CustomerProfile;
+        setCustomerProfile(profile);
+        setStores(snapshot.stores as Record<string, Store>);
+        setAllMenus(snapshot.menus as Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>>);
+        setCachedOrders(snapshot.orders as Record<string, Omit<OrderRecord, 'orderId'>>);
+        setWalletTransactions(snapshot.walletTransactions as unknown as Record<string, WalletTransaction>);
+        setSettings((prev) => ({ ...DEFAULT_ADMIN_SETTINGS, ...prev, ...(snapshot.settings as Partial<AdminSettings>) }));
+        const extra = snapshot as CustomerBootstrap & {
+          deliveryPartners?: Record<string, DeliveryPartner>;
+          feedbacks?: Record<string, FeedbackItem>;
+        };
+        setDeliveryPartners(extra.deliveryPartners || {});
+        setMyFeedbacks(extra.feedbacks || {});
         ordersHydratedRef.current = true;
-        const { retainedOrders } = prune30DayExpiredOrders(mine);
-        setCachedOrders(retainedOrders);
-      })
-    );
-
-    return () => {
-      ordersHydratedRef.current = false;
-      unsubs.forEach((fn) => fn());
+      } catch (error) {
+        if (!cancelled && error instanceof Error && /401|403|session/i.test(error.message)) {
+          cloudflareSession.clear();
+          setCurrentUser(null);
+        }
+      } finally {
+        inFlight = false;
+      }
     };
-  }, [currentUser, needsEmailVerification, pushNotification]);
+    void syncCustomer();
+    const timer = window.setInterval(() => void syncCustomer(), 15000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      ordersHydratedRef.current = false;
+    };
+  }, [currentUser?.uid]);
+
 
   const navStateRef = useRef({
     isInboxOpen,
@@ -1175,10 +1029,7 @@ export default function App() {
       const currentlyFav = Boolean(customerProfile?.favorites?.[key]);
       triggerHaptic(currentlyFav ? 'tap' : 'favorite');
 
-      void set(
-        ref(db, `customers/${activeUid}/favorites/${key}`),
-        currentlyFav ? null : true
-      )
+      void customerAction('favorite_item', { key, enabled: !currentlyFav })
         .then(() => {
           showToast(
             currentlyFav ? 'Removed from Favorites' : '❤️ Added to Favorites!',
@@ -1200,10 +1051,7 @@ export default function App() {
       const storeName = stores[storeId]?.name || 'Store';
       triggerHaptic(currentlyFav ? 'tap' : 'favorite');
 
-      void set(
-        ref(db, `customers/${activeUid}/favoriteStores/${storeId}`),
-        currentlyFav ? null : true
-      )
+      void customerAction('favorite_store', { storeId, enabled: !currentlyFav })
         .then(() => {
           showToast(
             currentlyFav
@@ -1244,29 +1092,7 @@ export default function App() {
     setIsActivatingPlus(true);
     try {
       const activeUntil = Date.now() + plusValidityDays * 24 * 60 * 60 * 1000;
-      const txResult = await runTransaction(
-        ref(db, `customers/${activeUid}/walletBalance`),
-        (bal) => {
-          const cur = Number(bal || 0);
-          if (cur < plusPlanPrice) return;
-          return Number((cur - plusPlanPrice).toFixed(2));
-        }
-      );
-      if (!txResult.committed) {
-        triggerHaptic('error');
-        showToast('Insufficient Wallet balance for Chutki Plus!', 'danger');
-        return;
-      }
-      await update(ref(db, `customers/${activeUid}`), {
-        plusActiveUntil: activeUntil,
-        updatedAt: Date.now(),
-      });
-      await push(ref(db, `walletTransactions/${activeUid}`), {
-        type: 'DEBIT',
-        amount: plusPlanPrice,
-        note: `👑 Chutki Plus ${plusValidityDays}-Day Free Delivery Pass`,
-        createdAt: Date.now(),
-      });
+      await customerAction('activate_plus', { amount: plusPlanPrice, days: plusValidityDays });
       triggerHaptic('success');
       showToast(
         `👑 Chutki Plus Activated for ${plusValidityDays} days! Enjoy FREE delivery.`,
@@ -1531,13 +1357,7 @@ export default function App() {
             address: newAddress,
           }));
           if (currentUser) {
-            await update(ref(db, `customers/${currentUser.uid}`), {
-              lat,
-              lng,
-              locationLink: link,
-              address: newAddress,
-              updatedAt: Date.now(),
-            });
+            await customerAction('profile_patch', { lat, lng, locationLink: link, address: newAddress });
           }
           showToast('📍 Exact Profile GPS Saved!', 'success');
         } catch {
@@ -1591,7 +1411,7 @@ export default function App() {
     }
 
     if (currentUser) {
-      void update(ref(db, `customers/${currentUser.uid}`), updates)
+      void customerAction('profile_patch', updates as Record<string, unknown>)
         .then(() => showToast('Profile saved!', 'success'))
         .catch(() => showToast('Could not save profile. Please retry.', 'danger'));
     }
@@ -1864,218 +1684,70 @@ export default function App() {
       return;
     }
 
+    const checkoutFingerprint = JSON.stringify({
+      items: verifiedCartItems.map((item) => ({ storeId: item.storeId, itemId: item.itemId, qty: item.qty })),
+      address, phone, paymentMode: payload.paymentMode, utr,
+      lat: detectedLat, lng: detectedLng, locationLink: detectedLocationLink,
+      deliverySlot, riderTip: cleanTip, couponCode: effectiveCouponCode,
+      expectedTotalPaise: Math.round(netPayableTotal * 100),
+    });
+    let checkoutAttempt: { fingerprint: string; key: string } | null = null;
+    try {
+      const rawAttempt = localStorage.getItem(CHECKOUT_ATTEMPT_STORAGE_KEY);
+      if (rawAttempt) checkoutAttempt = JSON.parse(rawAttempt) as { fingerprint: string; key: string };
+    } catch { /* Ignore invalid local checkout state */ }
+    if (!checkoutAttempt || checkoutAttempt.fingerprint !== checkoutFingerprint || !checkoutAttempt.key) {
+      const key = typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `checkout_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+      checkoutAttempt = { fingerprint: checkoutFingerprint, key };
+      try { localStorage.setItem(CHECKOUT_ATTEMPT_STORAGE_KEY, JSON.stringify(checkoutAttempt)); } catch {}
+    }
+
     setIsPlacingOrder(true);
 
     try {
-      if (payload.paymentMode === 'UPI' && strictAntiScamShield) {
-        const existingUtrSnap = await get(ref(db, `usedUtrs/${utr}`));
-        if (existingUtrSnap.exists()) {
-          triggerHaptic('error');
-          showToast(
-            '🛡️ This UPI UTR has already been submitted. Duplicate UTR replay is blocked.',
-            'danger'
-          );
-          return;
-        }
+      if (payload.paymentMode === 'CARD') {
+        throw new Error('Card gateway checkout is not yet available on the Cloudflare backend. Please choose UPI, COD or Wallet.');
       }
-      const storeCount = Object.keys(storeBatches).length;
-      const deliveryOtp = Math.floor(1000 + Math.random() * 9000).toString();
-      const deliveryQrToken = generateDeliveryQrToken();
-      const accurateLocationLink =
-        detectedLat && detectedLng
-          ? `https://www.google.com/maps?q=${detectedLat},${detectedLng}`
-          : '';
-      const batchGroupId = 'COMBO_' + Date.now();
-      const cardTxRef = payload.paymentMode === 'CARD' ? `CARD_${Date.now().toString().slice(-8)}` : '';
-
-      if (payload.paymentMode === 'WALLET') {
-        const txResult = await runTransaction(
-          ref(db, `customers/${activeUid}/walletBalance`),
-          (bal) => {
-            const cur = Number(bal || 0);
-            if (cur < netPayableTotal) return;
-            return Number((cur - netPayableTotal).toFixed(2));
-          }
-        );
-        if (!txResult.committed) {
-          triggerHaptic('error');
-          showToast('Insufficient Wallet balance!', 'danger');
-          return;
-        }
-        await push(ref(db, `walletTransactions/${activeUid}`), {
-          type: 'DEBIT',
-          amount: Number(netPayableTotal.toFixed(2)),
-          note: 'Paid for grocery order',
-          createdAt: Date.now(),
-        });
-      }
-
-      const orderPromises: Array<PromiseLike<unknown>> = [];
-      let isFirstStore = true;
-      let remainingCoupon = effectiveCouponDiscount;
-
-      Object.entries(storeBatches).forEach(([sId, batch]) => {
-        const currentStore = stores[sId] || {};
-        const assignedRiderUid = findNearestAvailableRider(
-          deliveryPartners,
-          currentStore.lat,
-          currentStore.lng
-        );
-        const assignedRiderObj = assignedRiderUid
-          ? deliveryPartners[assignedRiderUid]
-          : null;
-        const isFirst = isFirstStore;
-        const batchDeliveryCharge = isFreeDelivery
-          ? 0
-          : isFirst
-            ? baseDeliveryCharge
-            : 0;
-        const batchHandlingFee =
-          handlingFee > 0 && isFirst ? handlingFee : 0;
-        const batchTip = isFirst ? cleanTip : 0;
-        const batchCashback = isFirst ? cashbackEarned : 0;
-        const pct = Number(currentStore.storeDiscountPercent || 0);
-        const minOrd = Number(currentStore.storeDiscountMinOrder || 0);
-        const batchStoreDiscount =
-          pct > 0 && batch.subtotal >= minOrd
-            ? Math.round((batch.subtotal * pct) / 100)
-            : 0;
-        const maxCouponForBatch = Math.max(0, batch.subtotal - batchStoreDiscount);
-        const batchCouponDiscount = Math.min(remainingCoupon, maxCouponForBatch);
-        remainingCoupon = Math.max(0, remainingCoupon - batchCouponDiscount);
-        isFirstStore = false;
-
-        const batchTotal = Math.max(
-          1,
-          batch.subtotal +
-            batchDeliveryCharge +
-            batchHandlingFee +
-            batchTip -
-            batchStoreDiscount -
-            batchCouponDiscount
-        );
-
-        const orderData = {
-          batchGroupId,
-          customerUid: activeUid,
-          restaurantId: sId,
-          deliveryUid: assignedRiderUid || null,
-          riderLat: assignedRiderObj?.lat || null,
-          riderLng: assignedRiderObj?.lng || null,
-          assignedAt: assignedRiderUid ? Date.now() : null,
-          items: batch.items,
-          subtotalAmount: Number(batch.subtotal.toFixed(2)),
-          deliveryCharge: Number(batchDeliveryCharge.toFixed(2)),
-          handlingFee: Number(batchHandlingFee.toFixed(2)),
-          riderTip: batchTip,
-          deliverySlot,
-          cashbackEarned: batchCashback,
-          storeDiscountAmount: Number(batchStoreDiscount.toFixed(2)),
-          discountAmount: Number(batchCouponDiscount.toFixed(2)),
-          couponCode: effectiveCouponCode,
-          totalAmount: Number(batchTotal.toFixed(2)),
-          address,
-          phone,
-          customerLat: detectedLat || null,
-          customerLng: detectedLng || null,
-          locationLink: accurateLocationLink,
-          deliveryOtp,
-          deliveryQrToken,
-          status: 'PLACED',
-          paymentMode: payload.paymentMode,
-          paymentStatus:
-            payload.paymentMode === 'UPI'
-              ? 'PENDING_VERIFICATION'
-              : payload.paymentMode === 'WALLET' || payload.paymentMode === 'CARD'
-                ? 'VERIFIED'
-                : 'COD',
-          transactionId:
-            payload.paymentMode === 'UPI'
-              ? utr
-              : payload.paymentMode === 'CARD'
-                ? cardTxRef
-                : '',
-          ...(cardLast4 ? { cardLast4 } : {}),
-          paymentScreenshot:
-            payload.paymentMode === 'UPI' ? payload.screenshotData || '' : '',
-          isSpamSuspect: spamCheck.isSpamSuspect || false,
-          spamReason: spamCheck.spamReason || '',
-          placedAt: Date.now(),
-          statusTimestamps: { PLACED: Date.now() },
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        orderPromises.push(push(ref(db, 'orders'), stripForbiddenKeysDeep(orderData)));
+      const checkout = await customerAction('checkout', {
+        items: verifiedCartItems.map((item) => ({
+          storeId: item.storeId,
+          itemId: item.itemId,
+          qty: item.qty,
+        })),
+        address,
+        phone,
+        paymentMode: payload.paymentMode,
+        utr,
+        idempotencyKey: checkoutAttempt.key,
+        lat: detectedLat,
+        lng: detectedLng,
+        locationLink: detectedLocationLink,
+        deliverySlot,
+        riderTip: cleanTip,
+        couponCode: effectiveCouponCode,
+        expectedTotalPaise: Math.round(netPayableTotal * 100),
       });
-
-      await Promise.all(orderPromises);
-
-      if (payload.paymentMode === 'UPI' && strictAntiScamShield && activeUid) {
-        await set(ref(db, `usedUtrs/${utr}`), {
-          uid: activeUid,
-          createdAt: Date.now(),
-        }).catch(() => undefined);
-      }
-
-      // Decrement product stockCount in RTDB if configured
-      verifiedCartItems.forEach((item) => {
-        const menuProd = allMenus[item.storeId]?.[item.itemId];
-        if (menuProd && typeof menuProd.stockCount === 'number') {
-          void runTransaction(
-            ref(db, `menus/${item.storeId}/${item.itemId}/stockCount`),
-            (curStock) => {
-              if (curStock === null || curStock === undefined) return curStock;
-              return Math.max(0, Number(curStock) - item.qty);
-            }
-          );
-        }
-      });
-
-      // Credit prepaid wallet cashback if earned
-      if (cashbackEarned > 0) {
-        await runTransaction(
-          ref(db, `customers/${activeUid}/walletBalance`),
-          (bal) => Number((Number(bal || 0) + cashbackEarned).toFixed(2))
-        );
-        await runTransaction(
-          ref(db, `customers/${activeUid}/totalCashbackEarned`),
-          (tot) => Number((Number(tot || 0) + cashbackEarned).toFixed(2))
-        );
-        await push(ref(db, `walletTransactions/${activeUid}`), {
-          type: 'CREDIT',
-          amount: cashbackEarned,
-          note: `🎉 ${cashbackPercent}% Cashback (${payload.paymentMode})`,
-          createdAt: Date.now(),
-        });
-      }
-
-      if (payload.paymentMode === 'UPI') {
-        recordUsedUtr(utr);
-      }
-      if (spamCheck.isSpamSuspect || fraudCheck.isSpamSuspect) {
-        void runTransaction(
-          ref(db, `customers/${activeUid}/spamScore`),
-          (s) => Number(s || 0) + 1
-        );
-      }
-
+      if (payload.paymentMode === 'UPI') recordUsedUtr(utr);
+      try { localStorage.removeItem(CHECKOUT_ATTEMPT_STORAGE_KEY); } catch {}
       setCartItems([]);
       setIsCheckoutOpen(false);
       setMenuStoreId(null);
       switchNav('orders');
       triggerHaptic('success');
-      if (cashbackEarned > 0) {
-        showToast(
-          `🎉 Order placed! ₹${cashbackEarned} cashback credited to Bazar Wallet.`,
-          'success'
-        );
+      const serverCashback = Number(checkout.cashbackPaise || 0) / 100;
+      if (serverCashback > 0) {
+        showToast(`🎉 Order placed! ₹${serverCashback} cashback credited to Wallet.`, 'success');
+      } else {
+        showToast('Order placed successfully. Order details are syncing from Cloudflare.', 'success');
       }
       pushNotification(
         {
-          id: `placed_${batchGroupId}`,
-          title: `🛍️ Order Placed! PIN: ${deliveryOtp}`,
-          body: `Your order from ${storeCount} store${storeCount > 1 ? 's' : ''} is scheduled (${deliverySlot === 'EXPRESS_15' ? '15-min Express' : deliverySlot}).${allowDeliveryQr ? ' Delivery PIN & QR ready.' : ''}`,
-          tag: `gb-order-${batchGroupId}`,
+          id: `placed_${String(checkout.groupId || Date.now())}`,
+          title: '🛍️ Order Placed!',
+          body: `Your order from ${Object.keys(storeBatches).length} store(s) is scheduled. Delivery PIN: ${String(checkout.deliveryOtp || 'shown in order details')}.`,
+          tag: `gb-order-${String(checkout.groupId || Date.now())}`,
           type: 'ORDER',
           targetTab: 'orders',
           createdAt: Date.now(),
@@ -2139,33 +1811,7 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      if (strictAntiScamShield) {
-        const existingUtrSnap = await get(ref(db, `usedUtrs/${cleanUtr}`));
-        if (existingUtrSnap.exists()) {
-          showToast(
-            '🛡️ This UTR has already been submitted. Duplicate UTR replay is blocked.',
-            'danger'
-          );
-          return;
-        }
-      }
-      await push(ref(db, 'walletRequests'), {
-        type: 'DEPOSIT',
-        customerUid: activeUid,
-        customerName: customerProfile?.name || 'Customer',
-        customerPhone: customerProfile?.phone || '',
-        amount: cleanAmt,
-        utr: cleanUtr,
-        screenshot: screenshotData || '',
-        status: 'PENDING',
-        createdAt: Date.now(),
-      });
-      if (strictAntiScamShield && activeUid) {
-        await set(ref(db, `usedUtrs/${cleanUtr}`), {
-          uid: activeUid,
-          createdAt: Date.now(),
-        }).catch(() => undefined);
-      }
+      await customerAction('deposit_request', { amount: cleanAmt, utr: cleanUtr, screenshot: screenshotData || '' });
       recordRateLimitedAction(actionRateHistoryRef.current, 'DEPOSIT');
       recordUsedUtr(cleanUtr);
       setIsDepositOpen(false);
@@ -2200,35 +1846,8 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      const txRes = await runTransaction(
-        ref(db, `customers/${activeUid}/walletBalance`),
-        (b) => {
-          const cur = Number(b || 0);
-          if (cur < amt) return;
-          return Math.max(0, cur - amt);
-        }
-      );
-      if (!txRes.committed) {
-        showToast('Insufficient wallet balance!', 'danger');
-        return;
-      }
+      await customerAction('withdraw_request', { amount: amt, upiId });
       lastWithdrawAtRef.current = Date.now();
-      await push(ref(db, `walletTransactions/${activeUid}`), {
-        type: 'DEBIT',
-        amount: amt,
-        note: `Withdrawal requested to ${upiId}`,
-        createdAt: Date.now(),
-      });
-      await push(ref(db, 'walletRequests'), {
-        type: 'WITHDRAW',
-        customerUid: activeUid,
-        customerName: customerProfile?.name || 'Customer',
-        customerPhone: customerProfile?.phone || '',
-        amount: amt,
-        upiId,
-        status: 'PENDING',
-        createdAt: Date.now(),
-      });
       setIsWithdrawOpen(false);
       showToast('✅ Withdrawal request submitted to Admin!', 'success');
     } catch (err) {
@@ -2274,33 +1893,7 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      if (payVia === 'WALLET') {
-        const txRes = await runTransaction(
-          ref(db, `customers/${activeUid}/walletBalance`),
-          (bal) => {
-            const cur = Number(bal || 0);
-            if (cur < cleanTip) return;
-            return Number((cur - cleanTip).toFixed(2));
-          }
-        );
-        if (!txRes.committed) {
-          triggerHaptic('error');
-          showToast('Insufficient Wallet balance!', 'danger');
-          return;
-        }
-        await push(ref(db, `walletTransactions/${activeUid}`), {
-          type: 'DEBIT',
-          amount: cleanTip,
-          note: `🛵 Rider tip for order #${group.groupKey.slice(-6)}`,
-          createdAt: Date.now(),
-        });
-      }
-
-      await update(ref(db, `orders/${primaryOrder.orderId}`), {
-        riderTip: Number(primaryOrder.riderTip || 0) + cleanTip,
-        totalAmount: Number((Number(primaryOrder.totalAmount || 0) + cleanTip).toFixed(2)),
-        updatedAt: Date.now(),
-      });
+      await customerAction('tip_order', { orderId: primaryOrder.orderId, amount: cleanTip, payVia });
       setTipRiderGroupKey(null);
       triggerHaptic('success');
       showToast(`❤️ ₹${cleanTip} tip added for your delivery partner!`, 'success');
@@ -2363,26 +1956,7 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      await update(ref(db, `orders/${order.orderId}`), {
-        refundStatus: 'REQUESTED',
-        refundReason: cleanReason,
-        refundMethod: method,
-        refundRequestedAt: requestedAt,
-        updatedAt: requestedAt,
-      });
-      await push(ref(db, 'refundRequests'), {
-        orderId: order.orderId,
-        customerUid: activeUid,
-        customerName: customerProfile?.name || 'Customer',
-        customerPhone: customerProfile?.phone || '',
-        restaurantId: order.restaurantId,
-        amount: Number(order.totalAmount || 0),
-        reason: cleanReason,
-        method,
-        note: cleanNote,
-        status: 'REQUESTED',
-        createdAt: requestedAt,
-      });
+      await customerAction('refund_request', { orderId: order.orderId, reason: cleanReason, method, note: cleanNote });
       recordRateLimitedAction(actionRateHistoryRef.current, 'REFUND');
       setRefundOrderTarget(null);
       triggerHaptic('success');
@@ -2444,7 +2018,7 @@ export default function App() {
     };
     setIsSubmittingAction(true);
     try {
-      await push(ref(db, 'feedbacks'), item);
+      await customerAction('feedback', { subject: cleanSubject, message: cleanMessage });
       recordRateLimitedAction(actionRateHistoryRef.current, 'FEEDBACK');
       setIsFeedbackOpen(false);
       showToast('💬 Feedback sent to Admin Helpline!', 'success');
@@ -2474,18 +2048,9 @@ export default function App() {
 
     setIsSubmittingAction(true);
     try {
-      await Promise.all(
-        targetGroup.orders.map((o) =>
-          update(ref(db, `orders/${o.orderId}`), {
-            status: 'CANCELLED',
-            cancelledBy: 'CUSTOMER',
-            cancelReason: cleanReason,
-            cancelledAt: nowTs,
-            'statusTimestamps/CANCELLED': nowTs,
-            updatedAt: nowTs,
-          })
-        )
-      );
+      await Promise.all(targetGroup.orders.map((o) =>
+        customerAction('cancel_order', { orderId: o.orderId, reason: cleanReason })
+      ));
       setCancelGroupKey(null);
       triggerHaptic('warning');
       showToast('Order Cancelled', 'info');
@@ -2511,7 +2076,8 @@ export default function App() {
     setWalletTransactions({});
     setMyFeedbacks({});
     if (currentUser) {
-      void signOut(auth);
+      cloudflareSession.clear();
+      setCurrentUser(null);
     }
     triggerHaptic('tap');
     showToast('👋 Signed out successfully.', 'info');
@@ -2524,19 +2090,10 @@ export default function App() {
     if (!status.isScheduled || !status.isExpired) return;
     let cancelled = false;
     void (async () => {
-      if (activeUid) {
-        try {
-          await set(ref(db, `customers/${activeUid}`), null);
-        } catch {
-          // Proceed with local cleanup and logout even if remote node was already removed
-        }
-      }
+      // D1 account erasure is intentionally not performed by the client; retain financial audit records.
       if (cancelled) return;
       handleLogout();
-      showToast(
-        '⚠️ Your account and personal data were automatically deleted after 30 days as requested.',
-        'info'
-      );
+      showToast('Your scheduled deletion period elapsed. Contact support to complete verified account erasure.', 'info');
     })();
     return () => {
       cancelled = true;
@@ -2547,14 +2104,10 @@ export default function App() {
     if (!activeUid) return;
     const nowTs = Date.now();
     try {
-      await update(ref(db, `customers/${activeUid}`), {
-        deleteScheduledAt: nowTs,
-        deleteAutoPurgeDays: 30,
-        updatedAt: nowTs,
-      });
+      await customerAction('schedule_delete');
       triggerHaptic('warning');
       showToast(
-        '⏳ Account scheduled for auto-deletion in 30 days. You can cancel anytime before then.',
+        '⏳ Account deletion request recorded. Contact support to complete erasure; automatic data purge is not active yet.',
         'info'
       );
     } catch (err) {
@@ -2569,11 +2122,7 @@ export default function App() {
     if (!activeUid) return;
     const nowTs = Date.now();
     try {
-      await update(ref(db, `customers/${activeUid}`), {
-        deleteScheduledAt: null,
-        deleteAutoPurgeDays: null,
-        updatedAt: nowTs,
-      });
+      await customerAction('cancel_delete');
       triggerHaptic('success');
       showToast(
         '✅ Account deletion request cancelled. Your account remains active.',
@@ -2600,54 +2149,6 @@ export default function App() {
     );
   }, [cachedOrders, showToast]);
 
-  const handleCheckEmailVerified = async () => {
-    const targetUser = auth.currentUser || currentUser;
-    if (!targetUser) return;
-    setVerifyStatusMsg('');
-    setVerifyStatusErr('');
-    setIsCheckingVerification(true);
-    try {
-      await targetUser.reload();
-      setAuthVerifyTick((t) => t + 1);
-      if (auth.currentUser?.emailVerified) {
-        triggerHaptic('success');
-        showToast('✅ Email verified! Welcome to Chutki.', 'success');
-      } else {
-        triggerHaptic('error');
-        setVerifyStatusErr(
-          'Email is not verified yet. Open the link in your inbox or spam folder first.'
-        );
-      }
-    } catch (err) {
-      triggerHaptic('error');
-      setVerifyStatusErr(mapAuthErrorSafe(err, 'verification'));
-    } finally {
-      setIsCheckingVerification(false);
-    }
-  };
-
-  const handleResendVerificationEmail = async () => {
-    const targetUser = auth.currentUser || currentUser;
-    if (!targetUser || verifyResendCooldownSec > 0) return;
-    setVerifyStatusMsg('');
-    setVerifyStatusErr('');
-    setIsResendingVerification(true);
-    try {
-      await sendEmailVerification(targetUser);
-      triggerHaptic('success');
-      setVerifyResendCooldownSec(60);
-      setVerifyStatusMsg(
-        `Fresh verification link sent to ${targetUser.email || 'your inbox'}.`
-      );
-      showToast('📧 Verification link sent again!', 'success');
-    } catch (err) {
-      triggerHaptic('error');
-      setVerifyStatusErr(mapAuthErrorSafe(err, 'verification'));
-    } finally {
-      setIsResendingVerification(false);
-    }
-  };
-
   const handleEnablePush = async () => {
     const res = await enablePushNotifications();
     showToast(res.message, res.granted ? 'success' : 'info');
@@ -2659,17 +2160,7 @@ export default function App() {
   };
 
   const handleSendPasswordReset = async () => {
-    const targetEmail = currentUser?.email || customerProfile?.email || '';
-    if (!targetEmail) {
-      showToast('No verified account email found for reset.', 'danger');
-      return;
-    }
-    try {
-      await sendPasswordResetEmail(auth, targetEmail);
-      showToast(`📧 Password reset link sent to ${targetEmail}`, 'success');
-    } catch {
-      showToast('Could not send reset email right now. Try again shortly.', 'danger');
-    }
+    showToast('Customer password-reset email is not configured on the Cloudflare backend yet. Contact support for a reset.', 'info');
   };
 
   const favCount = Object.keys(customerProfile?.favorites || {}).length;
@@ -2777,6 +2268,7 @@ export default function App() {
             referrerBonus={referrerBonus}
             refereeBonus={refereeBonus}
             showToast={showToast}
+            onAuthSuccess={(user) => setCurrentUser({ ...user, displayName: user.name, emailVerified: true })}
             onDetectedGps={(lat, lng, link) => {
               setDetectedLat(lat);
               setDetectedLng(lng);
@@ -2788,20 +2280,6 @@ export default function App() {
           />
         )}
 
-        {authReady && currentUser && needsEmailVerification && (
-          <EmailVerificationScreen
-            brandName={settings.appBrandName || 'Chutki'}
-            userEmail={activeUserSnapshot?.email || ''}
-            isChecking={isCheckingVerification}
-            isResending={isResendingVerification}
-            resendCooldownSec={verifyResendCooldownSec}
-            statusMessage={verifyStatusMsg}
-            statusError={verifyStatusErr}
-            onCheckVerified={() => void handleCheckEmailVerified()}
-            onResendVerification={() => void handleResendVerificationEmail()}
-            onLogout={handleLogout}
-          />
-        )}
 
         {/* HEADER */}
         <header className="app-header">
