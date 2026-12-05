@@ -777,7 +777,7 @@ export function calculateOrderCashback(
   cashbackPercent = 5
 ): number {
   const mode = String(paymentMode || '').trim().toUpperCase();
-  if (mode !== 'UPI' && mode !== 'CARD' && mode !== 'WALLET') {
+  if (mode !== 'UPI' && mode !== 'CARD' && mode !== 'WALLET' && mode !== 'PAYTM') {
     return 0;
   }
   const cleanAmount = Math.max(0, Number(eligibleAmount || 0));
