@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { customerLogin, customerRegister, type CloudflareUser } from '../services/cloudflareApi';
+import {
+  CloudflareApiError,
+  customerLogin,
+  customerRegister,
+  resendCustomerVerification,
+  requestCustomerPasswordReset,
+  resetCustomerPassword,
+  verifyCustomerEmail,
+  type CloudflareUser,
+} from '../services/cloudflareApi';
 import { isValidIndianMobile } from '../utils/bazarLogic';
 import {
   evaluatePasswordStrength,
@@ -68,6 +77,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [authTab, setAuthTab] = useState<'login' | 'signup'>('login');
   const [authError, setAuthError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [authFlow, setAuthFlow] = useState<'form' | 'verify-email' | 'reset-password'>('form');
+  const [pendingEmail, setPendingEmail] = useState('');
+  const [verificationCode, setVerificationCode] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
 
   // Login fields
   const [loginEmail, setLoginEmail] = useState('');
@@ -101,6 +115,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const handleToggleAuthTab = (type: 'login' | 'signup') => {
     setAuthError('');
+    setAuthFlow('form');
     setAuthTab(type);
   };
 
@@ -127,6 +142,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setAuthGuard(reset);
       saveAuthGuard(reset);
     } catch (err) {
+      if (err instanceof CloudflareApiError && err.code === 'EMAIL_VERIFICATION_REQUIRED') {
+        setPendingEmail(email);
+        setVerificationCode('');
+        setAuthFlow('verify-email');
+        try {
+          await resendCustomerVerification(email);
+          showToast('Verification code requested. Check your inbox and spam folder.', 'info');
+        } catch (resendErr) {
+          setAuthError(mapAuthErrorSafe(resendErr, 'login'));
+        }
+        return;
+      }
       const nextGuard = recordAuthAttemptState(authGuard, false);
       setAuthGuard(nextGuard);
       saveAuthGuard(nextGuard);
@@ -145,16 +172,89 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const handleForgotPassword = async () => {
     setAuthError('');
-    const email = sanitizeInputBounded(loginEmail, 120);
+    const email = sanitizeInputBounded(loginEmail, 120).toLowerCase();
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       setAuthError('Enter your registered email address first, then tap Forgot Password.');
       return;
     }
     setIsSubmitting(true);
     try {
-      throw new Error('Cloudflare customer password-reset email is not configured yet. Please contact Chutki support to reset your password.');
+      await requestCustomerPasswordReset(email);
+      setPendingEmail(email);
+      setResetCode('');
+      setResetNewPassword('');
+      setAuthFlow('reset-password');
+      showToast('If an eligible Customer account exists, a password reset code has been sent.', 'info');
     } catch (err) {
       triggerHaptic('error');
+      setAuthError(mapAuthErrorSafe(err, 'login'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleVerifyEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    const email = sanitizeInputBounded(pendingEmail, 120).toLowerCase();
+    const code = verificationCode.replace(/\D/g, '').slice(0, 6);
+    if (!email || !/^\d{6}$/.test(code)) {
+      setAuthError('Enter the 6-digit code sent to your email.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const user = await verifyCustomerEmail(email, code);
+      triggerHaptic('success');
+      showToast('Email verified. Welcome to Chutki!', 'success');
+      onAuthSuccess(user);
+    } catch (err) {
+      triggerHaptic('error');
+      setAuthError(mapAuthErrorSafe(err, 'login'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    const email = sanitizeInputBounded(pendingEmail, 120).toLowerCase();
+    if (!email) return;
+    setAuthError('');
+    setIsSubmitting(true);
+    try {
+      await resendCustomerVerification(email);
+      showToast('If verification is pending, a new code has been sent.', 'info');
+    } catch (err) {
+      setAuthError(mapAuthErrorSafe(err, 'login'));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    const email = sanitizeInputBounded(pendingEmail, 120).toLowerCase();
+    const code = resetCode.replace(/\D/g, '').slice(0, 6);
+    if (!email || !/^\d{6}$/.test(code)) {
+      setAuthError('Enter the 6-digit password reset code.');
+      return;
+    }
+    if (resetNewPassword.length < 10 || resetNewPassword.length > 128) {
+      setAuthError('New password must be at least 10 characters.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      await resetCustomerPassword(email, code, resetNewPassword);
+      setLoginEmail(email);
+      setLoginPassword('');
+      setAuthFlow('form');
+      setAuthTab('login');
+      setResetCode('');
+      setResetNewPassword('');
+      showToast('Password reset successfully. Sign in with your new password.', 'success');
+    } catch (err) {
       setAuthError(mapAuthErrorSafe(err, 'login'));
     } finally {
       setIsSubmitting(false);
@@ -233,9 +333,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         lat: detectedLat, lng: detectedLng, locationLink: detectedLocationLink,
         referralCode: refCodeInput,
       });
-      onAuthSuccess(result.user);
-      triggerHaptic('success');
-      showToast('Account created successfully!', 'success');
+      if (result.user && result.token) {
+        onAuthSuccess(result.user);
+        triggerHaptic('success');
+        showToast('Account created successfully!', 'success');
+      } else {
+        setPendingEmail(result.email || email);
+        setVerificationCode('');
+        setAuthFlow('verify-email');
+        if (result.verificationEmailSent) {
+          showToast('6-digit verification code sent. Check your inbox and spam folder.', 'success');
+        } else {
+          setAuthError(result.message || 'Account created. Email delivery could not be confirmed; use Resend Code.');
+        }
+      }
     } catch (err) {
       setAuthError(mapAuthErrorSafe(err, 'signup'));
     } finally {
@@ -287,6 +398,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </p>
         </div>
 
+        {authFlow === 'form' && (
         <div className="auth-tabs" role="tablist">
           <button
             type="button"
@@ -309,8 +421,82 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             Create Account
           </button>
         </div>
+        )}
 
-        {authTab === 'login' ? (
+        {authFlow === 'verify-email' ? (
+          <form id="verify-email-code-form" onSubmit={handleVerifyEmail}>
+            <div className="form-group">
+              <label htmlFor="verify-email-address">Verification Email</label>
+              <input id="verify-email-address" className="form-input" value={pendingEmail} readOnly />
+            </div>
+            <div className="form-group">
+              <label htmlFor="verify-email-code">6-Digit Verification Code</label>
+              <input
+                id="verify-email-code"
+                className="form-input"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="000000"
+                maxLength={6}
+                value={verificationCode}
+                onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                required
+              />
+            </div>
+            <button type="submit" disabled={isSubmitting || verificationCode.length !== 6} className="btn btn-primary">
+              {isSubmitting ? 'Verifying...' : 'Verify Email & Continue'}
+            </button>
+            <button type="button" disabled={isSubmitting} className="btn btn-outline" style={{ marginTop: '8px', width: '100%' }} onClick={() => void handleResendVerification()}>
+              Resend Code
+            </button>
+            <button type="button" disabled={isSubmitting} className="btn btn-outline" style={{ marginTop: '8px', width: '100%' }} onClick={() => { setAuthFlow('form'); setAuthTab('login'); setAuthError(''); }}>
+              Back to Sign In
+            </button>
+          </form>
+        ) : authFlow === 'reset-password' ? (
+          <form id="reset-password-code-form" onSubmit={handleResetPassword}>
+            <div className="form-group">
+              <label htmlFor="reset-password-email">Account Email</label>
+              <input id="reset-password-email" className="form-input" value={pendingEmail} readOnly />
+            </div>
+            <div className="form-group">
+              <label htmlFor="reset-password-code">6-Digit Reset Code</label>
+              <input
+                id="reset-password-code"
+                className="form-input"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="000000"
+                maxLength={6}
+                value={resetCode}
+                onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                required
+              />
+            </div>
+            <div className="form-group">
+              <label htmlFor="reset-new-password">New Password (10+ characters)</label>
+              <input
+                id="reset-new-password"
+                className="form-input"
+                type="password"
+                autoComplete="new-password"
+                minLength={10}
+                maxLength={128}
+                value={resetNewPassword}
+                onChange={(e) => setResetNewPassword(e.target.value)}
+                required
+              />
+            </div>
+            <button type="submit" disabled={isSubmitting || resetCode.length !== 6 || resetNewPassword.length < 10} className="btn btn-primary">
+              {isSubmitting ? 'Resetting Password...' : 'Reset Password'}
+            </button>
+            <button type="button" disabled={isSubmitting} className="btn btn-outline" style={{ marginTop: '8px', width: '100%' }} onClick={() => { setAuthFlow('form'); setAuthTab('login'); setAuthError(''); }}>
+              Back to Sign In
+            </button>
+          </form>
+        ) : authTab === 'login' ? (
           <form id="login-form" onSubmit={handleLogin}>
             {lockoutSec > 0 && (
               <div className="security-alert-banner" role="status">
@@ -545,6 +731,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         )}
 
+        {authFlow === 'form' && (
+        <>
         <div className="auth-divider" aria-hidden="true">
           <span>OR</span>
         </div>
@@ -583,6 +771,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </svg>
           <span>Google sign-in temporarily unavailable</span>
         </button>
+        </>
+        )}
 
         <PWAInstallButton />
       </div>
