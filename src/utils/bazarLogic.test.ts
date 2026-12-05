@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_ADMIN_SETTINGS,
   DEFAULT_CATEGORIES,
   DELIVERY_PROMISE_MS,
   buildDeliveryQrPayload,
@@ -41,6 +42,10 @@ import {
   sortStoresByProximity,
 } from './bazarLogic';
 import type { DeliveryPartner, MenuItem, Store } from '../types/bazar';
+
+test('unsupported card checkout stays disabled by default', () => {
+  assert.equal(DEFAULT_ADMIN_SETTINGS.allowCardPayment, false);
+});
 
 test('validates Indian mobile numbers and UPI IDs accurately', () => {
   assert.equal(isValidIndianMobile('9876543210'), true);
