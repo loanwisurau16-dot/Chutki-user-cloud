@@ -260,6 +260,7 @@ export default function App() {
   const [isDetectingHomeGps, setIsDetectingHomeGps] = useState(false);
   const [isLiveGpsTracking, setIsLiveGpsTracking] = useState(false);
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
+  const [checkingPaytmOrderId, setCheckingPaytmOrderId] = useState<string | null>(null);
   const [isActivatingPlus, setIsActivatingPlus] = useState(false);
   const [isSubmittingAction, setIsSubmittingAction] = useState(false);
 
@@ -2701,6 +2702,28 @@ export default function App() {
               window.history.pushState({ modal: 'cancel' }, '');
             }}
             onReorderOrder={handleReorderPastOrder}
+            isCheckingPaytmStatus={checkingPaytmOrderId !== null}
+            onCheckPaytmStatus={(gatewayOrderId) => {
+              if (checkingPaytmOrderId) return;
+              setCheckingPaytmOrderId(gatewayOrderId);
+              void customerAction('paytm_verify', { gatewayOrderId })
+                .then(async (result) => {
+                  const status = String(result.status || 'PENDING').toUpperCase();
+                  if (status === 'TXN_SUCCESS') showToast('✅ Paytm payment verified by server.', 'success');
+                  else if (status === 'TXN_FAILURE') showToast('Paytm payment failed. Order is not marked paid.', 'danger');
+                  else if (status === 'AMOUNT_MISMATCH') showToast('Paytm amount mismatch. Contact support; do not retry.', 'danger');
+                  else showToast('Paytm still reports pending. Check again later; do not pay twice.', 'info');
+                  const refreshed = await getCustomerBootstrap();
+                  setCustomerProfile(refreshed.profile as CustomerProfile);
+                  setCachedOrders(refreshed.orders as Record<string, Omit<OrderRecord, 'orderId'>>);
+                  setWalletTransactions(refreshed.walletTransactions as unknown as Record<string, WalletTransaction>);
+                })
+                .catch((error: unknown) => showToast(
+                  error instanceof Error ? error.message : 'Could not check Paytm payment status.',
+                  'danger'
+                ))
+                .finally(() => setCheckingPaytmOrderId(null));
+            }}
           />
         )}
 
