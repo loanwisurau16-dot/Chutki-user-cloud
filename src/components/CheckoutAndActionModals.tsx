@@ -36,6 +36,7 @@ interface CheckoutModalProps {
   allowCod: boolean;
   allowUpi: boolean;
   allowPaytmGateway?: boolean;
+  allowFamGateway?: boolean;
   allowCardPayment?: boolean;
   allowWalletPayment?: boolean;
   allowCoupons: boolean;
@@ -56,7 +57,7 @@ interface CheckoutModalProps {
   onPlaceOrder: (payload: {
     address: string;
     phone: string;
-    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM';
+    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM' | 'FAMGATEWAY';
     utr: string;
     screenshotData: string;
     appliedDiscount: number;
@@ -93,6 +94,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   allowCod,
   allowUpi,
   allowPaytmGateway = false,
+  allowFamGateway = false,
   allowCardPayment = true,
   allowWalletPayment = true,
   allowCoupons,
@@ -113,13 +115,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onPlaceOrder,
   showToast,
 }) => {
-  const availablePayModes: Array<'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM'> = [];
+  const availablePayModes: Array<'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM' | 'FAMGATEWAY'> = [];
   if (allowCod) availablePayModes.push('COD');
   if (allowUpi) availablePayModes.push('UPI');
   if (allowPaytmGateway) availablePayModes.push('PAYTM');
+  if (allowFamGateway) availablePayModes.push('FAMGATEWAY');
   if (allowCardPayment) availablePayModes.push('CARD');
   if (allowWalletPayment) availablePayModes.push('WALLET');
-  const defaultPayMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM' =
+  const defaultPayMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM' | 'FAMGATEWAY' =
     availablePayModes[0] || 'COD';
 
   const [address, setAddress] = useState(initialAddress);
@@ -127,7 +130,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [couponInput, setCouponInput] = useState('');
   const [appliedDiscount, setAppliedDiscount] = useState(0);
   const [appliedCouponCode, setAppliedCouponCode] = useState('');
-  const [paymentMode, setPaymentMode] = useState<'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM'>(
+  const [paymentMode, setPaymentMode] = useState<'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM' | 'FAMGATEWAY'>(
     defaultPayMode
   );
   const [utr, setUtr] = useState('');
@@ -181,7 +184,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (availablePayModes.length > 0 && !availablePayModes.includes(paymentMode)) {
       setPaymentMode(availablePayModes[0]);
     }
-  }, [allowCod, allowUpi, allowPaytmGateway, allowCardPayment, allowWalletPayment, paymentMode]);
+  }, [allowCod, allowUpi, allowPaytmGateway, allowFamGateway, allowCardPayment, allowWalletPayment, paymentMode]);
 
   useEffect(() => {
     if (!allowRiderTip && riderTip !== 0) {
@@ -965,6 +968,35 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   🏦 Paytm
                 </button>
               )}
+              {allowFamGateway && (
+                <button
+                  type="button"
+                  id="pay-card-famgateway"
+                  data-testid="pay-card-famgateway-btn"
+                  className="btn btn-outline btn-sm"
+                  style={{
+                    flex: 1,
+                    minWidth: '82px',
+                    fontWeight: 900,
+                    background:
+                      paymentMode === 'FAMGATEWAY'
+                        ? 'var(--brand-green-light)'
+                        : 'transparent',
+                    borderColor:
+                      paymentMode === 'FAMGATEWAY'
+                        ? 'var(--brand-green)'
+                        : 'var(--border)',
+                    color:
+                      paymentMode === 'FAMGATEWAY' ? 'var(--brand-green)' : '#111',
+                  }}
+                  onClick={() => {
+                    if (paymentMode !== 'FAMGATEWAY') triggerHaptic('tap');
+                    setPaymentMode('FAMGATEWAY');
+                  }}
+                >
+                  🟢 FamPay UPI
+                </button>
+              )}
               {allowCardPayment && (
                 <button
                   type="button"
@@ -1036,6 +1068,17 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             <i className="fa-solid fa-shield-halved" aria-hidden="true" />{' '}
             Pay securely with Paytm. Chutki confirms payment directly with Paytm's server.
             Pending payments are not marked as paid.
+          </div>
+        )}
+        {allowFamGateway && paymentMode === 'FAMGATEWAY' && (
+          <div
+            id="famgateway-payment-info"
+            className="utr-security-warning"
+            role="status"
+            style={{ marginBottom: '0.85rem' }}
+          >
+            <i className="fa-solid fa-shield-halved" aria-hidden="true" />{' '}
+            Dynamic FamPay UPI QR and hosted checkout. Chutki verifies the bank payment on its server before marking the order paid.
           </div>
         )}
 
