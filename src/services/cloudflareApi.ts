@@ -25,10 +25,12 @@ export interface CustomerBootstrap {
 
 export class CloudflareApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = "CloudflareApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -78,10 +80,11 @@ export async function cloudflareRequest<T>(
     success?: boolean;
     message?: string;
     error?: string;
+    code?: string;
   };
   if (!response.ok || payload.success === false) {
     if (response.status === 401) cloudflareSession.clear();
-    throw new CloudflareApiError(payload.message || payload.error || `Request failed (${response.status})`, response.status);
+    throw new CloudflareApiError(payload.message || payload.error || `Request failed (${response.status})`, response.status, payload.code);
   }
   return payload as T;
 }
@@ -118,17 +121,69 @@ export async function customerRegister(input: {
 }) {
   const result = await cloudflareRequest<{
     success: true;
-    token: string;
-    user: CloudflareUser;
-    expiresIn: number;
+    requiresEmailVerification?: boolean;
+    verificationEmailSent?: boolean;
+    email?: string;
+    message?: string;
+    token?: string;
+    user?: CloudflareUser;
+    expiresIn?: number;
   }>("/api/auth/register", {
     method: "POST",
     body: JSON.stringify(input),
   });
-  if (result.user?.role !== "customer" || !result.token) {
-    throw new CloudflareApiError("Customer registration did not return a valid session.", 500);
+
+  // Production Worker creates the account first, then requires a 6-digit code.
+  // Keep compatibility with older token-first registration responses.
+  if (result.token && result.user?.role === "customer") {
+    const normalizedUser = { ...result.user, uid: result.user.uid || result.user.id };
+    cloudflareSession.set(result.token, normalizedUser);
+    return { ...result, user: normalizedUser, requiresEmailVerification: false };
   }
-  cloudflareSession.set(result.token, result.user);
+  if (!result.requiresEmailVerification) {
+    throw new CloudflareApiError(result.message || "Customer registration response was incomplete.", 500);
+  }
+  return result;
+}
+
+export async function resendCustomerVerification(email: string) {
+  return cloudflareRequest<{ success: true; message: string }>("/api/auth/resend-verification", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function verifyCustomerEmail(email: string, code: string) {
+  const result = await cloudflareRequest<{
+    success: true;
+    token: string;
+    user: CloudflareUser;
+    expiresIn: number;
+  }>("/api/auth/verify-email", {
+    method: "POST",
+    body: JSON.stringify({ email, code }),
+  });
+  if (!result.token || result.user?.role !== "customer") {
+    throw new CloudflareApiError("Email verification did not return a valid customer session.", 500);
+  }
+  const normalizedUser = { ...result.user, uid: result.user.uid || result.user.id };
+  cloudflareSession.set(result.token, normalizedUser);
+  return normalizedUser;
+}
+
+export async function requestCustomerPasswordReset(email: string) {
+  return cloudflareRequest<{ success: true; message: string }>("/api/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function resetCustomerPassword(email: string, code: string, newPassword: string) {
+  const result = await cloudflareRequest<{ success: true; message: string }>("/api/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify({ email, code, newPassword }),
+  });
+  cloudflareSession.clear();
   return result;
 }
 
