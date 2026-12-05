@@ -95,7 +95,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   allowUpi,
   allowPaytmGateway = false,
   allowFamGateway = false,
-  allowCardPayment = true,
+  allowCardPayment = false,
   allowWalletPayment = true,
   allowCoupons,
   cmsCouponCode,
