@@ -34,6 +34,7 @@ export const DEFAULT_ADMIN_SETTINGS: AdminSettings = {
   allowRefundRequests: true,
   allowCod: true,
   allowUpi: true,
+  allowPaytmGateway: false,
   allowCardPayment: true,
   allowWalletPayment: true,
   allowCoupons: true,
