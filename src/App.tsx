@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { cloudflareRequest, cloudflareSession, customerAction, getCustomerBootstrap, type CloudflareUser, type CustomerBootstrap } from './services/cloudflareApi';
+import { cloudflareRequest, cloudflareSession, customerAction, getCustomerBootstrap, requestCustomerPasswordReset, resetCustomerPassword, type CloudflareUser, type CustomerBootstrap } from './services/cloudflareApi';
 import type {
   AdminSettings,
   CartItem,
@@ -2176,7 +2176,18 @@ export default function App() {
   };
 
   const handleSendPasswordReset = async () => {
-    showToast('Customer password-reset email is not configured on the Cloudflare backend yet. Contact support for a reset.', 'info');
+    const email = String(currentUser?.email || '').trim().toLowerCase();
+    if (!email) throw new Error('Your account email is not available. Sign in again and retry.');
+    await requestCustomerPasswordReset(email);
+    showToast('Password reset code requested. Check your email inbox and Spam folder; the code expires in 10 minutes.', 'info');
+  };
+
+  const handleConfirmPasswordReset = async (code: string, newPassword: string) => {
+    const email = String(currentUser?.email || '').trim().toLowerCase();
+    if (!email) throw new Error('Your account email is not available. Sign in again and retry.');
+    await resetCustomerPassword(email, code, newPassword);
+    showToast('Password changed successfully. Please sign in again with your new password.', 'success');
+    handleLogout();
   };
 
   const favCount = Object.keys(customerProfile?.favorites || {}).length;
@@ -2643,7 +2654,8 @@ export default function App() {
               setIsInboxOpen(true);
               window.history.pushState({ modal: 'inbox' }, '');
             }}
-            onSendPasswordReset={() => void handleSendPasswordReset()}
+            onSendPasswordReset={handleSendPasswordReset}
+            onConfirmPasswordReset={handleConfirmPasswordReset}
             onLogout={handleLogout}
             onScheduleAccountDelete={() => void handleScheduleAccountDelete()}
             onCancelAccountDelete={() => void handleCancelAccountDelete()}
