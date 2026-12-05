@@ -46,6 +46,8 @@ interface OrdersTabProps {
   onReorderOrder: (order: OrderRecord) => void;
   onCallRider?: (group: GroupedOrder) => void;
   onMessageRider?: (group: GroupedOrder) => void;
+  onCheckPaytmStatus?: (gatewayOrderId: string) => void;
+  isCheckingPaytmStatus?: boolean;
 }
 
 export const OrdersTab: React.FC<OrdersTabProps> = ({
@@ -68,6 +70,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   onReorderOrder,
   onCallRider,
   onMessageRider,
+  onCheckPaytmStatus,
+  isCheckingPaytmStatus = false,
 }) => {
   const [orderFilter, setOrderFilter] = useState<OrderFilterSegment>('ACTIVE');
   const [pastSearchQuery, setPastSearchQuery] = useState<string>('');
@@ -226,6 +230,14 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
               });
 
               const safeGroupKey = String(group.groupKey || 'ORDER');
+              const isPaytmUnverified =
+                String(group.paymentMode || '').toUpperCase() === 'PAYTM' &&
+                (group.orders || []).some((order) =>
+                  !['VERIFIED', 'PAID'].includes(String(order.paymentStatus || '').toUpperCase())
+                );
+              const paytmGatewayOrderId = (group.orders || [])
+                .map((order) => String(order.transactionId || ''))
+                .find((value) => value.length > 0) || '';
 
               return (
                 <div key={safeGroupKey} className="order-card">
@@ -439,6 +451,22 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       ₹{Number(group.totalAmount || 0).toFixed(0)}
                     </span>
                   </div>
+
+                  {isPaytmUnverified && paytmGatewayOrderId && onCheckPaytmStatus && (
+                    <div style={{ margin: '8px 0' }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={isCheckingPaytmStatus}
+                        onClick={() => onCheckPaytmStatus(paytmGatewayOrderId)}
+                      >
+                        {isCheckingPaytmStatus ? 'Checking Paytm…' : '🔄 Check Paytm Payment Status'}
+                      </button>
+                      <div style={{ marginTop: '4px', fontSize: '0.7rem', color: '#64748b' }}>
+                        Order remains pending until Paytm confirms the payment.
+                      </div>
+                    </div>
+                  )}
 
                   <div className="order-receipt-toggle-row">
                     <button
