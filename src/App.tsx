@@ -542,7 +542,8 @@ export default function App() {
   const allowUpi = settings.allowUpi !== false;
   const allowPaytmGateway = settings.allowPaytmGateway === true;
   const allowFamGateway = settings.allowFamGateway === true;
-  const allowCardPayment = settings.allowCardPayment !== false;
+  // Card checkout has no supported payment processor in the Worker; ignore stale Admin flags.
+  const allowCardPayment = false;
   const allowWalletPayment = settings.allowWalletPayment !== false;
   const allowCoupons = settings.allowCoupons !== false;
   const allowVoiceSearch = settings.allowVoiceSearch !== false;
@@ -1546,7 +1547,7 @@ export default function App() {
   const handlePlaceOrder = async (payload: {
     address: string;
     phone: string;
-    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM';
+    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM' | 'FAMGATEWAY';
     utr: string;
     screenshotData: string;
     appliedDiscount: number;
