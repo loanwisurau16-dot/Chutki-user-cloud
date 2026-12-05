@@ -62,7 +62,6 @@ import { triggerHaptic } from './utils/haptics';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import {
   checkAccount30DayAutoDeleteStatus,
-  prune30DayExpiredOrders,
 } from './utils/dataRetention';
 import { AuthScreen } from './components/AuthScreen';
 import { HomeTab } from './components/HomeTab';
@@ -2152,19 +2151,6 @@ export default function App() {
     }
   }, [activeUid, showToast]);
 
-  const handleRun30DayCleanup = useCallback(() => {
-    const { retainedOrders, purgedCount: ordersPurged } =
-      prune30DayExpiredOrders(cachedOrders);
-    setCachedOrders(retainedOrders);
-    triggerHaptic('success');
-    showToast(
-      ordersPurged > 0
-        ? `🧹 30-Day auto-cleanup complete: ${ordersPurged} expired record(s) purged.`
-        : '🛡️ All activity records are within the 30-day retention window.',
-      'success'
-    );
-  }, [cachedOrders, showToast]);
-
   const handleEnablePush = async () => {
     const res = await enablePushNotifications();
     showToast(res.message, res.granted ? 'success' : 'info');
@@ -2659,7 +2645,6 @@ export default function App() {
             onLogout={handleLogout}
             onScheduleAccountDelete={() => void handleScheduleAccountDelete()}
             onCancelAccountDelete={() => void handleCancelAccountDelete()}
-            onRun30DayCleanup={handleRun30DayCleanup}
           />
         )}
 
