@@ -1547,7 +1547,7 @@ export default function App() {
   const handlePlaceOrder = async (payload: {
     address: string;
     phone: string;
-    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM';
+    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM' | 'FAMGATEWAY';
     utr: string;
     screenshotData: string;
     appliedDiscount: number;
