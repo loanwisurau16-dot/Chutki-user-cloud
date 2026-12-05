@@ -26,7 +26,8 @@ interface ProfileTabProps {
   onEnablePush: () => void;
   onSendTestPush: () => void;
   onOpenNotificationInbox: () => void;
-  onSendPasswordReset: () => void;
+  onSendPasswordReset: () => Promise<void>;
+  onConfirmPasswordReset: (code: string, newPassword: string) => Promise<void>;
   onLogout: () => void;
   onScheduleAccountDelete?: () => void;
   onCancelAccountDelete?: () => void;
@@ -56,6 +57,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   onSendTestPush,
   onOpenNotificationInbox,
   onSendPasswordReset,
+  onConfirmPasswordReset,
   onLogout,
   onScheduleAccountDelete,
   onCancelAccountDelete,
@@ -65,6 +67,11 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   const [phone, setPhone] = useState(profile.phone || '');
   const [address, setAddress] = useState(profile.address || '');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [showPasswordResetPanel, setShowPasswordResetPanel] = useState(false);
+  const [resetCode, setResetCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [resetSubmitting, setResetSubmitting] = useState(false);
+  const [resetError, setResetError] = useState('');
 
   useEffect(() => {
     setName(profile.name || '');
@@ -490,10 +497,117 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           type="button"
           className="btn btn-outline btn-sm"
           style={{ width: '100%' }}
-          onClick={onSendPasswordReset}
+          disabled={resetSubmitting}
+          onClick={async () => {
+            setShowPasswordResetPanel(true);
+            setResetCode('');
+            setNewPassword('');
+            setResetError('');
+            setResetSubmitting(true);
+            try {
+              await onSendPasswordReset();
+            } catch (error) {
+              setResetError(error instanceof Error ? error.message : 'Could not send a reset code.');
+            } finally {
+              setResetSubmitting(false);
+            }
+          }}
         >
-          <i className="fa-solid fa-key" aria-hidden="true" /> Send Password Reset Link
+          <i className="fa-solid fa-key" aria-hidden="true" /> Change Password
         </button>
+        {showPasswordResetPanel && (
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault();
+              setResetError('');
+              const code = resetCode.replace(/\\D/g, '').slice(0, 6);
+              if (!/^\\d{6}$/.test(code)) {
+                setResetError('Enter the 6-digit code sent to your email.');
+                return;
+              }
+              if (newPassword.length < 10 || newPassword.length > 128) {
+                setResetError('New password must be between 10 and 128 characters.');
+                return;
+              }
+              setResetSubmitting(true);
+              try {
+                await onConfirmPasswordReset(code, newPassword);
+              } catch (error) {
+                setResetError(error instanceof Error ? error.message : 'Password could not be changed.');
+              } finally {
+                setResetSubmitting(false);
+              }
+            }}
+            style={{ marginTop: '12px', padding: '12px', border: '1px solid var(--border)', borderRadius: '12px', background: 'var(--surface-soft, #f8fafc)' }}
+            aria-label="Change account password"
+          >
+            <p style={{ fontSize: '13px', margin: '0 0 10px' }}>
+              Enter the 6-digit code sent to <strong>{userEmail}</strong>. It expires in 10 minutes.
+            </p>
+            <label htmlFor="profile-password-reset-code" style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '5px' }}>
+              Email verification code
+            </label>
+            <input
+              id="profile-password-reset-code"
+              className="form-input"
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              value={resetCode}
+              onChange={(event) => setResetCode(event.target.value.replace(/\\D/g, '').slice(0, 6))}
+              placeholder="6-digit code"
+              required
+            />
+            <label htmlFor="profile-new-password" style={{ display: 'block', fontSize: '12px', fontWeight: 700, margin: '10px 0 5px' }}>
+              New password (10+ characters)
+            </label>
+            <input
+              id="profile-new-password"
+              className="form-input"
+              type="password"
+              autoComplete="new-password"
+              minLength={10}
+              maxLength={128}
+              value={newPassword}
+              onChange={(event) => setNewPassword(event.target.value)}
+              placeholder="Enter new password"
+              required
+            />
+            {resetError && (
+              <p role="alert" style={{ color: 'var(--danger, #b91c1c)', fontSize: '12px', margin: '8px 0 0' }}>
+                {resetError}
+              </p>
+            )}
+            <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
+              <button type="submit" className="btn btn-primary btn-sm" style={{ flex: 1 }} disabled={resetSubmitting || resetCode.length !== 6 || newPassword.length < 10}>
+                {resetSubmitting ? 'Please wait...' : 'Update Password'}
+              </button>
+              <button type="button" className="btn btn-outline btn-sm" disabled={resetSubmitting} onClick={() => setShowPasswordResetPanel(false)}>
+                Close
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              style={{ width: '100%', marginTop: '8px' }}
+              disabled={resetSubmitting}
+              onClick={async () => {
+                setResetError('');
+                setResetSubmitting(true);
+                try {
+                  await onSendPasswordReset();
+                } catch (error) {
+                  setResetError(error instanceof Error ? error.message : 'Could not resend a reset code.');
+                } finally {
+                  setResetSubmitting(false);
+                }
+              }}
+            >
+              Resend code
+            </button>
+          </form>
+        )}
       </section>
 
       {/* 30-DAY DATA RETENTION & AUTO-DELETE PRIVACY */}
