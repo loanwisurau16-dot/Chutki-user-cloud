@@ -31,7 +31,6 @@ interface ProfileTabProps {
   onLogout: () => void;
   onScheduleAccountDelete?: () => void;
   onCancelAccountDelete?: () => void;
-  onRun30DayCleanup?: () => void;
 }
 
 export const ProfileTab: React.FC<ProfileTabProps> = ({
@@ -61,7 +60,6 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   onLogout,
   onScheduleAccountDelete,
   onCancelAccountDelete,
-  onRun30DayCleanup,
 }) => {
   const [name, setName] = useState(profile.name || '');
   const [phone, setPhone] = useState(profile.phone || '');
@@ -623,7 +621,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             <div className="security-shield-head">
               <strong>
                 <i className="fa-solid fa-clock-rotate-left" aria-hidden="true" style={{ color: 'var(--brand-green)' }} />{' '}
-                30-Day Auto-Retention & Privacy
+                Account Deletion Request & Data Retention
               </strong>
               <span
                 className="security-shield-badge"
@@ -632,16 +630,16 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                   color: deleteStatus.isScheduled ? '#b45309' : 'var(--brand-green)',
                 }}
               >
-                {deleteStatus.isScheduled ? 'PURGE SCHEDULED' : 'AUTO-PURGE 30D'}
+                {deleteStatus.isScheduled ? 'REQUEST RECORDED' : 'NO REQUEST'}
               </span>
             </div>
 
             <ul className="security-shield-rules">
               <li>
-                <strong>Automatic 30-Day Purge:</strong> Delivered and cancelled orders, push notification logs, and temporary location trails older than 30 days are automatically deleted.
+                <strong>Deletion request:</strong> Chutki records your request and starts a 30-day review period. Automatic deletion of production D1 records is not active yet.
               </li>
               <li>
-                <strong>DPDP Privacy Compliant:</strong> Your personal data is automatically minimized and expired audit logs are safely wiped without manual intervention.
+                <strong>Verified completion:</strong> Contact Chutki support to verify your identity and complete server-side data erasure. This screen does not delete your wallet or order records.
               </li>
             </ul>
 
@@ -657,11 +655,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#92400e', fontWeight: 800, fontSize: '0.82rem' }}>
                   <span>⏳</span>
-                  <span>Account Auto-Deletion Scheduled</span>
+                  <span>Deletion Request Recorded</span>
                 </div>
                 <p style={{ fontSize: '0.76rem', color: '#78350f', margin: '4px 0 8px' }}>
-                  Your account and all associated profile, wallet, and address data will be permanently erased in{' '}
-                  <strong>{deleteStatus.daysRemaining} days</strong> (on {deleteStatus.scheduledPurgeDateStr}).
+                  Your 30-day review period ends in <strong>{deleteStatus.daysRemaining} days</strong> (on {deleteStatus.scheduledPurgeDateStr}). This date does not mean your D1 data is automatically erased; contact support to complete the verified request.
                 </p>
                 {onCancelAccountDelete && (
                   <button
@@ -685,10 +682,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                 }}
               >
                 <div style={{ color: 'var(--danger)', fontWeight: 800, fontSize: '0.82rem', marginBottom: '4px' }}>
-                  ⚠️ Confirm 30-Day Account Auto-Deletion?
+                  ⚠️ Confirm 30-Day Deletion Request?
                 </div>
                 <p style={{ fontSize: '0.75rem', color: '#991b1b', marginBottom: '8px' }}>
-                  Your account will enter a 30-day grace period. After 30 days, your user profile, saved addresses, and all personal data will be permanently deleted.
+                  This records a deletion request and starts a 30-day review period. Production D1 data is not automatically erased; support must verify and complete deletion.
                 </p>
                 <div style={{ display: 'flex', gap: '6px' }}>
                   <button
@@ -700,7 +697,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                       onScheduleAccountDelete?.();
                     }}
                   >
-                    Confirm Schedule
+                    Submit Deletion Request
                   </button>
                   <button
                     type="button"
@@ -715,18 +712,6 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             ) : null}
 
             <div style={{ display: 'flex', gap: '8px', marginTop: '10px', flexWrap: 'wrap' }}>
-              {onRun30DayCleanup && (
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  style={{ flex: 1, minWidth: '140px' }}
-                  onClick={onRun30DayCleanup}
-                  title="Manually trigger 30-day expired data cleanup"
-                >
-                  <i className="fa-solid fa-broom" /> Run 30-Day Cleanup
-                </button>
-              )}
-
               {!deleteStatus.isScheduled && !showDeleteConfirm && onScheduleAccountDelete && (
                 <button
                   type="button"
@@ -734,7 +719,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                   style={{ flex: 1, minWidth: '140px', color: '#b91c1c', borderColor: '#fca5a5' }}
                   onClick={() => setShowDeleteConfirm(true)}
                 >
-                  <i className="fa-solid fa-user-xmark" /> Auto-Delete Account (30D)
+                  <i className="fa-solid fa-user-xmark" /> Request Account Deletion (30D)
                 </button>
               )}
             </div>
