@@ -184,7 +184,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setResetCode('');
       setResetNewPassword('');
       setAuthFlow('reset-password');
-      showToast('If an eligible Customer account exists, a password reset code has been sent.', 'info');
+      showToast('If an eligible Customer account exists, the system will try to send a reset code. Check inbox and spam; resend limits apply.', 'info');
     } catch (err) {
       triggerHaptic('error');
       setAuthError(mapAuthErrorSafe(err, 'login'));
@@ -223,7 +223,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setIsSubmitting(true);
     try {
       await resendCustomerVerification(email);
-      showToast('If verification is pending, a new code has been sent.', 'info');
+      showToast('Resend request received. The server applies a 1-minute cooldown and hourly limit; check inbox and spam.', 'info');
     } catch (err) {
       setAuthError(mapAuthErrorSafe(err, 'login'));
     } finally {
@@ -660,7 +660,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               />
             </div>
             <div className="form-group">
-              <label htmlFor="signup-password">Create Password (8+ chars, letters & numbers)</label>
+              <label htmlFor="signup-password">Create Password (10+ chars, letters & numbers)</label>
               <div className="password-input-wrap">
                 <input
                   type={showSignupPwd ? 'text' : 'password'}
@@ -668,7 +668,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   className="form-input"
                   placeholder="••••••••"
                   autoComplete="new-password"
-                  minLength={8}
+                  minLength={10}
+                  maxLength={128}
                   value={signupPassword}
                   onChange={(e) => setSignupPassword(e.target.value)}
                   required
