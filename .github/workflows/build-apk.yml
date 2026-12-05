@@ -5,6 +5,10 @@ on:
     branches:
       - main
       - master
+  pull_request:
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
 jobs:
@@ -56,6 +60,13 @@ jobs:
             @capacitor/geolocation@^6.0.0 \
             @capacitor/local-notifications@^6.0.0 \
             @capacitor-community/speech-recognition@^6.0.0 --legacy-peer-deps
+
+      - name: TypeScript check and customer unit tests
+        run: |
+          npm run lint
+          mapfile -t test_files < <(find src -type f -name '*.test.ts' | sort)
+          if [ "${#test_files[@]}" -eq 0 ]; then echo 'No customer unit tests found'; exit 1; fi
+          node --import tsx --test "${test_files[@]}"
 
       - name: Build Vite React Web App
         run: |
