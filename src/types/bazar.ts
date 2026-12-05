@@ -261,6 +261,7 @@ export interface AdminSettings {
   couponMinOrder?: number;
   allowCod?: boolean;
   allowUpi?: boolean;
+  allowPaytmGateway?: boolean;
   allowCardPayment?: boolean;
   allowWalletPayment?: boolean;
   allowCoupons?: boolean;
