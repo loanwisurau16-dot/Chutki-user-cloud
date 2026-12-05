@@ -134,7 +134,7 @@ function loadPaytmCheckoutScript(pgDomain: string, mid: string): Promise<void> {
     const script = document.createElement('script');
     script.async = true;
     script.type = 'application/javascript';
-    script.src = `${pgDomain.replace(/\\/+$/, '')}/merchantpgpui/checkoutjs/merchants/${encodeURIComponent(mid)}.js`;
+    script.src = `${pgDomain.replace(/\/+$/, '')}/merchantpgpui/checkoutjs/merchants/${encodeURIComponent(mid)}.js`;
     script.onload = () => {
       if (window.Paytm?.CheckoutJS) resolve();
       else {
