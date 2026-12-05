@@ -35,6 +35,7 @@ interface CheckoutModalProps {
   customDeliverySlots?: string[];
   allowCod: boolean;
   allowUpi: boolean;
+  allowPaytmGateway?: boolean;
   allowCardPayment?: boolean;
   allowWalletPayment?: boolean;
   allowCoupons: boolean;
@@ -55,7 +56,7 @@ interface CheckoutModalProps {
   onPlaceOrder: (payload: {
     address: string;
     phone: string;
-    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET';
+    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM';
     utr: string;
     screenshotData: string;
     appliedDiscount: number;
@@ -91,6 +92,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   customDeliverySlots,
   allowCod,
   allowUpi,
+  allowPaytmGateway = false,
   allowCardPayment = true,
   allowWalletPayment = true,
   allowCoupons,
@@ -111,12 +113,13 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   onPlaceOrder,
   showToast,
 }) => {
-  const availablePayModes: Array<'COD' | 'UPI' | 'CARD' | 'WALLET'> = [];
+  const availablePayModes: Array<'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM'> = [];
   if (allowCod) availablePayModes.push('COD');
   if (allowUpi) availablePayModes.push('UPI');
+  if (allowPaytmGateway) availablePayModes.push('PAYTM');
   if (allowCardPayment) availablePayModes.push('CARD');
   if (allowWalletPayment) availablePayModes.push('WALLET');
-  const defaultPayMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' =
+  const defaultPayMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM' =
     availablePayModes[0] || 'COD';
 
   const [address, setAddress] = useState(initialAddress);
@@ -124,7 +127,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [couponInput, setCouponInput] = useState('');
   const [appliedDiscount, setAppliedDiscount] = useState(0);
   const [appliedCouponCode, setAppliedCouponCode] = useState('');
-  const [paymentMode, setPaymentMode] = useState<'COD' | 'UPI' | 'CARD' | 'WALLET'>(
+  const [paymentMode, setPaymentMode] = useState<'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM'>(
     defaultPayMode
   );
   const [utr, setUtr] = useState('');
@@ -178,7 +181,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
     if (availablePayModes.length > 0 && !availablePayModes.includes(paymentMode)) {
       setPaymentMode(availablePayModes[0]);
     }
-  }, [allowCod, allowUpi, allowCardPayment, allowWalletPayment, paymentMode]);
+  }, [allowCod, allowUpi, allowPaytmGateway, allowCardPayment, allowWalletPayment, paymentMode]);
 
   useEffect(() => {
     if (!allowRiderTip && riderTip !== 0) {
@@ -933,6 +936,35 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
                   📱 UPI
                 </button>
               )}
+              {allowPaytmGateway && (
+                <button
+                  type="button"
+                  id="pay-card-paytm"
+                  data-testid="pay-card-paytm-btn"
+                  className="btn btn-outline btn-sm"
+                  style={{
+                    flex: 1,
+                    minWidth: '72px',
+                    fontWeight: 900,
+                    background:
+                      paymentMode === 'PAYTM'
+                        ? 'var(--brand-green-light)'
+                        : 'transparent',
+                    borderColor:
+                      paymentMode === 'PAYTM'
+                        ? 'var(--brand-green)'
+                        : 'var(--border)',
+                    color:
+                      paymentMode === 'PAYTM' ? 'var(--brand-green)' : '#111',
+                  }}
+                  onClick={() => {
+                    if (paymentMode !== 'PAYTM') triggerHaptic('tap');
+                    setPaymentMode('PAYTM');
+                  }}
+                >
+                  🏦 Paytm
+                </button>
+              )}
               {allowCardPayment && (
                 <button
                   type="button"
@@ -993,6 +1025,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
             </div>
           )}
         </div>
+
+        {allowPaytmGateway && paymentMode === 'PAYTM' && (
+          <div
+            id="paytm-payment-info"
+            className="utr-security-warning"
+            role="status"
+            style={{ marginBottom: '0.85rem' }}
+          >
+            <i className="fa-solid fa-shield-halved" aria-hidden="true" />{' '}
+            Pay securely with Paytm. Chutki confirms payment directly with Paytm's server.
+            Pending payments are not marked as paid.
+          </div>
+        )}
 
         {allowUpi && paymentMode === 'UPI' && (
           <div
