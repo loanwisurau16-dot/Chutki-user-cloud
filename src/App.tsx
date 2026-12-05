@@ -90,6 +90,68 @@ interface ToastItem {
   type: 'success' | 'danger' | 'info';
 }
 
+type PaytmCheckoutInit = {
+  groupId: string;
+  gatewayOrderId: string;
+  txnToken: string;
+  tokenType: 'TXN_TOKEN';
+  amount: string;
+  mid: string;
+  pgDomain: string;
+};
+
+type PaytmCheckoutConfig = {
+  root: string;
+  flow: 'DEFAULT';
+  data: { orderId: string; token: string; tokenType: 'TXN_TOKEN'; amount: string };
+  merchant: { redirect: boolean };
+  handler: {
+    notifyMerchant: (eventName: string, data?: unknown) => void;
+    transactionStatus: (data: Record<string, unknown>) => void;
+  };
+};
+
+declare global {
+  interface Window {
+    Paytm?: {
+      CheckoutJS: {
+        init: (config: PaytmCheckoutConfig) => Promise<void>;
+        invoke: () => void;
+        close: () => void;
+      };
+    };
+  }
+}
+
+let paytmCheckoutScriptPromise: Promise<void> | null = null;
+
+function loadPaytmCheckoutScript(pgDomain: string, mid: string): Promise<void> {
+  if (typeof window === 'undefined') return Promise.reject(new Error('Paytm checkout requires a browser.'));
+  if (window.Paytm?.CheckoutJS) return Promise.resolve();
+  if (paytmCheckoutScriptPromise) return paytmCheckoutScriptPromise;
+
+  paytmCheckoutScriptPromise = new Promise<void>((resolve, reject) => {
+    const script = document.createElement('script');
+    script.async = true;
+    script.type = 'application/javascript';
+    script.src = `${pgDomain.replace(/\\/+$/, '')}/merchantpgpui/checkoutjs/merchants/${encodeURIComponent(mid)}.js`;
+    script.onload = () => {
+      if (window.Paytm?.CheckoutJS) resolve();
+      else {
+        paytmCheckoutScriptPromise = null;
+        reject(new Error('Paytm CheckoutJS did not initialise.'));
+      }
+    };
+    script.onerror = () => {
+      paytmCheckoutScriptPromise = null;
+      reject(new Error('Could not load Paytm CheckoutJS. Check network and try again.'));
+    };
+    // Do not set crossOrigin; Paytm's merchant CDN may not return CORS headers.
+    document.head.appendChild(script);
+  });
+  return paytmCheckoutScriptPromise;
+}
+
 const CART_STORAGE_KEY = 'gb_ultra_cart';
 const USED_UTRS_STORAGE_KEY = 'gb_used_utrs';
 const TIMELINE_TS_STORAGE_KEY = 'gb_order_timeline_ts_v1';
@@ -462,6 +524,7 @@ export default function App() {
 
   const allowCod = settings.allowCod !== false;
   const allowUpi = settings.allowUpi !== false;
+  const allowPaytmGateway = settings.allowPaytmGateway === true;
   const allowCardPayment = settings.allowCardPayment !== false;
   const allowWalletPayment = settings.allowWalletPayment !== false;
   const allowCoupons = settings.allowCoupons !== false;
@@ -1436,7 +1499,7 @@ export default function App() {
   const handlePlaceOrder = async (payload: {
     address: string;
     phone: string;
-    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET';
+    paymentMode: 'COD' | 'UPI' | 'CARD' | 'WALLET' | 'PAYTM';
     utr: string;
     screenshotData: string;
     appliedDiscount: number;
@@ -1522,6 +1585,7 @@ export default function App() {
     const paymentDisabled =
       (payload.paymentMode === 'COD' && !allowCod) ||
       (payload.paymentMode === 'UPI' && !allowUpi) ||
+      (payload.paymentMode === 'PAYTM' && !allowPaytmGateway) ||
       (payload.paymentMode === 'CARD' && !allowCardPayment) ||
       (payload.paymentMode === 'WALLET' && !allowWalletPayment);
     if (paymentDisabled) {
@@ -1744,6 +1808,86 @@ export default function App() {
         couponCode: effectiveCouponCode,
         expectedTotalPaise: Math.round(netPayableTotal * 100),
       });
+
+      if (payload.paymentMode === 'PAYTM') {
+        // Orders are created as pending first; Paytm status must be verified by
+        // the Worker before any order is marked paid.
+        try {
+          const payment = await customerAction('paytm_init', {
+            groupId: String(checkout.groupId || ''),
+          }) as unknown as PaytmCheckoutInit;
+          if (!payment.gatewayOrderId || !payment.txnToken || !payment.mid || !payment.pgDomain) {
+            throw new Error('Paytm did not return a complete checkout session.');
+          }
+          await loadPaytmCheckoutScript(payment.pgDomain, payment.mid);
+          const paytmCheckout = window.Paytm?.CheckoutJS;
+          if (!paytmCheckout) throw new Error('Paytm CheckoutJS is unavailable.');
+
+          let verificationInFlight = false;
+          const verifyPaytmOnServer = () => {
+            if (verificationInFlight) return;
+            verificationInFlight = true;
+            void customerAction('paytm_verify', { gatewayOrderId: payment.gatewayOrderId })
+              .then(async (result) => {
+                const status = String(result.status || 'PENDING').toUpperCase();
+                if (status === 'TXN_SUCCESS') {
+                  showToast('✅ Paytm payment verified by Chutki server.', 'success');
+                } else if (status === 'TXN_FAILURE') {
+                  showToast('Paytm payment failed. Order is not marked paid.', 'danger');
+                } else if (status === 'AMOUNT_MISMATCH') {
+                  showToast('Payment amount mismatch. Contact Chutki support; do not retry payment.', 'danger');
+                } else {
+                  showToast('Paytm payment is pending server confirmation. Do not pay again yet.', 'info');
+                }
+                const refreshed = await getCustomerBootstrap();
+                setCustomerProfile(refreshed.profile as CustomerProfile);
+                setStores(refreshed.stores as Record<string, Store>);
+                setAllMenus(refreshed.menus as Record<string, Record<string, Omit<MenuItem, 'itemId' | 'storeId'>>>);
+                setCachedOrders(refreshed.orders as Record<string, Omit<OrderRecord, 'orderId'>>);
+                setWalletTransactions(refreshed.walletTransactions as unknown as Record<string, WalletTransaction>);
+                setSettings((prev) => ({ ...DEFAULT_ADMIN_SETTINGS, ...prev, ...(refreshed.settings as Partial<AdminSettings>) }));
+              })
+              .catch((error: unknown) => {
+                showToast(
+                  error instanceof Error ? `Payment status check failed: ${error.message}` : 'Payment status is still pending.',
+                  'info'
+                );
+              })
+              .finally(() => { verificationInFlight = false; });
+          };
+
+          const config: PaytmCheckoutConfig = {
+            root: '',
+            flow: 'DEFAULT',
+            data: {
+              orderId: payment.gatewayOrderId,
+              token: payment.txnToken,
+              tokenType: 'TXN_TOKEN',
+              amount: payment.amount,
+            },
+            merchant: { redirect: true },
+            handler: {
+              notifyMerchant: (eventName) => {
+                if (eventName === 'APP_CLOSED' || eventName === 'SESSION_EXPIRED' || eventName === 'CHECK_ORDER_STATUS') {
+                  verifyPaytmOnServer();
+                }
+              },
+              transactionStatus: () => {
+                try { window.Paytm?.CheckoutJS.close(); } catch { /* checkout may already be closed */ }
+                verifyPaytmOnServer();
+              },
+            },
+          };
+          await paytmCheckout.init(config);
+          paytmCheckout.invoke();
+        } catch (paymentError) {
+          // The order batch already exists and remains pending. Avoid creating a
+          // second order or showing a false paid/success message.
+          const message = paymentError instanceof Error ? paymentError.message : 'Paytm checkout could not open.';
+          showToast(`Order created but Paytm did not start: ${message}. Check Orders before retrying.`, 'danger');
+        }
+      }
+
       if (payload.paymentMode === 'UPI') recordUsedUtr(utr);
       try { localStorage.removeItem(CHECKOUT_ATTEMPT_STORAGE_KEY); } catch {}
       setCartItems([]);
@@ -1751,8 +1895,10 @@ export default function App() {
       setMenuStoreId(null);
       switchNav('orders');
       triggerHaptic('success');
-      const serverCashback = Number(checkout.cashbackPaise || 0) / 100;
-      if (serverCashback > 0) {
+      const serverCashback = payload.paymentMode === 'PAYTM' ? 0 : Number(checkout.cashbackPaise || 0) / 100;
+      if (payload.paymentMode === 'PAYTM') {
+        showToast('Paytm checkout started. Chutki will confirm payment from Paytm server; order stays pending until verified.', 'info');
+      } else if (serverCashback > 0) {
         showToast(`🎉 Order placed! ₹${serverCashback} cashback credited to Wallet.`, 'success');
       } else {
         showToast('Order placed successfully. Order details are syncing from Cloudflare.', 'success');
@@ -2788,6 +2934,7 @@ export default function App() {
           customDeliverySlots={customDeliverySlots}
           allowCod={allowCod}
           allowUpi={allowUpi}
+          allowPaytmGateway={allowPaytmGateway}
           allowCardPayment={allowCardPayment}
           allowWalletPayment={allowWalletPayment}
           allowCoupons={allowCoupons}
