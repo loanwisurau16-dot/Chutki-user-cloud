@@ -520,8 +520,8 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             onSubmit={async (event) => {
               event.preventDefault();
               setResetError('');
-              const code = resetCode.replace(/\\D/g, '').slice(0, 6);
-              if (!/^\\d{6}$/.test(code)) {
+              const code = resetCode.replace(/\D/g, '').slice(0, 6);
+              if (!/^\d{6}$/.test(code)) {
                 setResetError('Enter the 6-digit code sent to your email.');
                 return;
               }
@@ -555,7 +555,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               autoComplete="one-time-code"
               maxLength={6}
               value={resetCode}
-              onChange={(event) => setResetCode(event.target.value.replace(/\\D/g, '').slice(0, 6))}
+              onChange={(event) => setResetCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
               placeholder="6-digit code"
               required
             />
