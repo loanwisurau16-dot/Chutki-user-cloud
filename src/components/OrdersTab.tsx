@@ -48,6 +48,8 @@ interface OrdersTabProps {
   onMessageRider?: (group: GroupedOrder) => void;
   onCheckPaytmStatus?: (gatewayOrderId: string) => void;
   isCheckingPaytmStatus?: boolean;
+  onCheckFamGatewayStatus?: (gatewayOrderId: string) => void;
+  isCheckingFamGatewayStatus?: boolean;
 }
 
 export const OrdersTab: React.FC<OrdersTabProps> = ({
@@ -72,6 +74,8 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
   onMessageRider,
   onCheckPaytmStatus,
   isCheckingPaytmStatus = false,
+  onCheckFamGatewayStatus,
+  isCheckingFamGatewayStatus = false,
 }) => {
   const [orderFilter, setOrderFilter] = useState<OrderFilterSegment>('ACTIVE');
   const [pastSearchQuery, setPastSearchQuery] = useState<string>('');
@@ -236,6 +240,14 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                   !['VERIFIED', 'PAID'].includes(String(order.paymentStatus || '').toUpperCase())
                 );
               const paytmGatewayOrderId = (group.orders || [])
+                .map((order) => String(order.transactionId || ''))
+                .find((value) => value.length > 0) || '';
+              const isFamGatewayUnverified =
+                String(group.paymentMode || '').toUpperCase() === 'FAMGATEWAY' &&
+                (group.orders || []).some((order) =>
+                  !['VERIFIED', 'PAID'].includes(String(order.paymentStatus || '').toUpperCase())
+                );
+              const famGatewayOrderId = (group.orders || [])
                 .map((order) => String(order.transactionId || ''))
                 .find((value) => value.length > 0) || '';
 
@@ -464,6 +476,21 @@ export const OrdersTab: React.FC<OrdersTabProps> = ({
                       </button>
                       <div style={{ marginTop: '4px', fontSize: '0.7rem', color: '#64748b' }}>
                         Order remains pending until Paytm confirms the payment.
+                      </div>
+                    </div>
+                  )}
+                  {isFamGatewayUnverified && famGatewayOrderId && onCheckFamGatewayStatus && (
+                    <div style={{ margin: '8px 0' }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        disabled={isCheckingFamGatewayStatus}
+                        onClick={() => onCheckFamGatewayStatus(famGatewayOrderId)}
+                      >
+                        {isCheckingFamGatewayStatus ? 'Checking FamGateway…' : '🔄 Check FamPay UPI Status'}
+                      </button>
+                      <div style={{ marginTop: '4px', fontSize: '0.7rem', color: '#64748b' }}>
+                        Order remains pending until Chutki verifies the bank credit with FamGateway.
                       </div>
                     </div>
                   )}
