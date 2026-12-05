@@ -417,21 +417,25 @@ body {
 .product-grid-2col {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 10px;
-  margin-bottom: 1.5rem;
+  align-items: start;
+  gap: 8px;
+  margin-bottom: 1.25rem;
 }
 
 .qc-product-card {
   background: #ffffff;
   border: 1px solid var(--border);
-  border-radius: 16px;
-  padding: 0.75rem;
+  border-radius: 14px;
+  padding: 0.55rem;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
+  align-self: start;
+  gap: 5px;
   position: relative;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.02);
   min-width: 0;
+  height: auto;
   overflow: hidden;
 }
 
@@ -487,15 +491,14 @@ body {
 
 .qc-img-wrap {
   width: 100%;
-  aspect-ratio: 1 / 1;
-  height: auto;
-  min-height: 0;
+  height: 104px;
+  min-height: 104px;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin: 10px 0 8px;
+  margin: 0 0 2px;
   overflow: hidden;
-  border-radius: 10px;
+  border-radius: 9px;
   background: #ffffff;
   cursor: pointer;
 }
@@ -508,36 +511,36 @@ body {
 }
 
 .qc-name {
-  font-size: 0.84rem;
+  font-size: 0.8rem;
   font-weight: 800;
   color: #111;
-  line-height: 1.25;
-  margin-bottom: 2px;
+  line-height: 1.2;
+  margin: 0;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  min-height: 2.1rem;
+  min-height: 0;
   cursor: pointer;
 }
 
 .qc-unit {
-  font-size: 0.7rem;
+  font-size: 0.66rem;
   color: #64748b;
   font-weight: 600;
-  line-height: 1.35;
-  margin-bottom: 8px;
+  line-height: 1.3;
+  margin: 0;
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
-  min-height: 2.7em;
-  max-height: 4.05em;
+  min-height: 0;
+  max-height: 2.6em;
 }
 
 .qc-store-tag {
-  font-size: 0.65rem;
+  font-size: 0.6rem;
   color: var(--brand-green);
   font-weight: 800;
   background: var(--brand-green-light);
@@ -629,12 +632,14 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 4px;
   border-top: 1px dashed #f1f5f9;
-  padding-top: 6px;
+  padding-top: 5px;
+  margin-top: auto;
 }
 
 .qc-price {
-  font-size: 0.95rem;
+  font-size: 0.88rem;
   font-weight: 900;
   color: #111;
 }
@@ -651,9 +656,9 @@ body {
   background: #ffffff;
   border: 1.5px solid var(--brand-green);
   color: var(--brand-green);
-  font-size: 0.76rem;
+  font-size: 0.7rem;
   font-weight: 900;
-  padding: 5px 12px;
+  padding: 4px 9px;
   border-radius: 8px;
   cursor: pointer;
   text-transform: uppercase;
@@ -3167,8 +3172,8 @@ body {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-bottom: 4px;
+  gap: 3px;
+  margin: 0;
 }
 
 .qc-stock-pill {
