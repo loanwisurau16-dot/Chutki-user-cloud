@@ -262,6 +262,8 @@ export interface AdminSettings {
   allowCod?: boolean;
   allowUpi?: boolean;
   allowPaytmGateway?: boolean;
+  allowFamGateway?: boolean;
+  famGatewayConfigured?: boolean;
   allowCardPayment?: boolean;
   allowWalletPayment?: boolean;
   allowCoupons?: boolean;
