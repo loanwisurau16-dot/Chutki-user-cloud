@@ -87,8 +87,16 @@ function currentCustomerUid(): string {
   return String(user?.uid || user?.id || "");
 }
 
-function clearCustomerSessionIfCurrent(token: string): void {
-  if (cloudflareSession.getToken() === token) cloudflareSession.clear();
+function notifyCustomerSessionExpired(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("chutki-customer-session-expired"));
+  }
+}
+
+function clearCustomerSessionIfCurrent(token: string, notify = false): void {
+  if (cloudflareSession.getToken() !== token) return;
+  cloudflareSession.clear();
+  if (notify) notifyCustomerSessionExpired();
 }
 
 async function refreshCustomerSession(staleToken: string, expectedUid: string): Promise<string> {
@@ -182,7 +190,7 @@ export async function cloudflareRequest<T>(path: string, options: RequestInit = 
       renewedToken = await refreshCustomerSession(token, requestUid);
     } catch (error) {
       if (error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)) {
-        clearCustomerSessionIfCurrent(token);
+        clearCustomerSessionIfCurrent(token, true);
       }
       throw error;
     }
@@ -191,7 +199,7 @@ export async function cloudflareRequest<T>(path: string, options: RequestInit = 
       throw new CloudflareApiError("Customer account changed during the request. Please retry.", 0);
     }
     ({ response, payload } = await sendCustomerRequest(path, options, renewedToken));
-    if (response.status === 401) clearCustomerSessionIfCurrent(renewedToken);
+    if (response.status === 401) clearCustomerSessionIfCurrent(renewedToken, true);
   }
 
   if (!response.ok || payload.success === false) {
