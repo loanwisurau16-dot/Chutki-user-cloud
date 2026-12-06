@@ -89,10 +89,10 @@ test("Temporary refresh failures preserve the saved Customer session", async () 
 
 test("A failed public login does not refresh or erase an existing Customer session", async () => {
   saveOldSession();
-  const urls: string[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  const requests: Array<{ url: string; authorization: string }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    urls.push(url);
+    requests.push({ url, authorization: new Headers(init?.headers).get("Authorization") || "" });
     return jsonResponse({ success: false, message: "Invalid credentials" }, 401);
   }) as typeof fetch;
 
@@ -103,8 +103,9 @@ test("A failed public login does not refresh or erase an existing Customer sessi
     }),
     (error: unknown) => error instanceof CloudflareApiError && error.status === 401,
   );
-  assert.equal(urls.length, 1);
-  assert.equal(urls[0].endsWith("/api/auth/login"), true);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url.endsWith("/api/auth/login"), true);
+  assert.equal(requests[0].authorization, "", "Public login must not send the previous session JWT");
   assert.equal(cloudflareSession.getToken(), "old-token");
 });
 
