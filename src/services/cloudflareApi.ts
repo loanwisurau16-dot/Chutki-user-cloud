@@ -169,7 +169,8 @@ async function sendCustomerRequest(path: string, options: RequestInit, token: st
 }
 
 export async function cloudflareRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = cloudflareSession.getToken();
+  const savedToken = cloudflareSession.getToken();
+  const token = PUBLIC_AUTH_PATHS.has(path) ? "" : savedToken;
   const requestUid = token ? currentCustomerUid() : "";
   let { response, payload } = await sendCustomerRequest(path, options, token);
 
