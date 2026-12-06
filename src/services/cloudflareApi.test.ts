@@ -122,7 +122,19 @@ test("A definitively rejected refresh clears only the still-current Customer ses
     throw new Error("Unexpected request: " + url);
   }) as typeof fetch;
 
-  await assert.rejects(() => cloudflareRequest("/api/customer/bootstrap"));
-  assert.equal(cloudflareSession.getToken(), "");
-  assert.equal(cloudflareSession.getUser(), null);
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const events: string[] = [];
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { dispatchEvent: (event: Event) => { events.push(event.type); return true; } },
+  });
+  try {
+    await assert.rejects(() => cloudflareRequest("/api/customer/bootstrap"));
+    assert.equal(cloudflareSession.getToken(), "");
+    assert.equal(cloudflareSession.getUser(), null);
+    assert.deepEqual(events, ["chutki-customer-session-expired"]);
+  } finally {
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else delete (globalThis as typeof globalThis & { window?: unknown }).window;
+  }
 });
