@@ -135,6 +135,6 @@ test("A definitively rejected refresh clears only the still-current Customer ses
     assert.deepEqual(events, ["chutki-customer-session-expired"]);
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
-    else delete (globalThis as typeof globalThis & { window?: unknown }).window;
+    else Reflect.deleteProperty(globalThis, "window");
   }
 });
