@@ -656,7 +656,7 @@ export default function App() {
       setCartItems([]);
       ordersHydratedRef.current = false;
       try { localStorage.removeItem(CART_STORAGE_KEY); } catch { /* storage may be unavailable */ }
-      showToast('Your session is no longer valid. Please sign in again.', 'warning');
+      showToast('Your session is no longer valid. Please sign in again.', 'info');
     };
     window.addEventListener('chutki-customer-session-expired', handleSessionExpired);
     return () => window.removeEventListener('chutki-customer-session-expired', handleSessionExpired);
