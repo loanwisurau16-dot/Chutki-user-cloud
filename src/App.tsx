@@ -643,6 +643,25 @@ export default function App() {
     setAuthReady(true);
   }, []);
 
+  // A server-confirmed revoked/expired Customer session clears the UI immediately.
+  // Network outages do not emit this event and therefore do not sign the Customer out.
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      setCurrentUser(null);
+      setCustomerProfile(null);
+      setCachedOrders({});
+      setWalletTransactions({});
+      setMyFeedbacks({});
+      setDeliveryPartners({});
+      setCartItems([]);
+      ordersHydratedRef.current = false;
+      try { localStorage.removeItem(CART_STORAGE_KEY); } catch { /* storage may be unavailable */ }
+      showToast('Your session is no longer valid. Please sign in again.', 'warning');
+    };
+    window.addEventListener('chutki-customer-session-expired', handleSessionExpired);
+    return () => window.removeEventListener('chutki-customer-session-expired', handleSessionExpired);
+  }, [showToast]);
+
   useEffect(() => {
     if (!currentUser?.uid) return;
     let cancelled = false;
