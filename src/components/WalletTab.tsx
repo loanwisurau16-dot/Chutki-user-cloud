@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import type { WalletTransaction } from '../types/bazar';
 
 interface WalletTabProps {
@@ -38,9 +38,25 @@ export const WalletTab: React.FC<WalletTabProps> = ({
   onOpenWithdraw,
   onCopyReferral,
 }) => {
-  const entries = Object.entries(transactions).sort(
+  const [transactionSearch, setTransactionSearch] = useState('');
+  const [transactionFilter, setTransactionFilter] = useState<'ALL' | 'CREDIT' | 'DEBIT'>('ALL');
+  const entries = useMemo(() => Object.entries(transactions).sort(
     (a, b) => (b[1].createdAt || 0) - (a[1].createdAt || 0)
-  );
+  ), [transactions]);
+  const filteredEntries = useMemo(() => {
+    const query = transactionSearch.trim().toLowerCase();
+    return entries.filter(([txId, transaction]) => {
+      if (transactionFilter !== 'ALL' && transaction.type !== transactionFilter) return false;
+      const searchable = [
+        txId,
+        transaction.note,
+        transaction.type,
+        transaction.amount,
+        transaction.createdAt ? new Date(transaction.createdAt).toLocaleString() : '',
+      ].map((value) => String(value || '').toLowerCase()).join(' ');
+      return !query || searchable.includes(query);
+    });
+  }, [entries, transactionSearch, transactionFilter]);
   const referralShareMsg = encodeURIComponent(
     `Shop fresh groceries in 15 mins on Chutki! Use my referral code ${referralCode} at signup to get ₹${refereeBonus} Wallet bonus!`
   );
@@ -204,7 +220,38 @@ export const WalletTab: React.FC<WalletTabProps> = ({
       >
         Recent Wallet Transactions
       </div>
-      <div id="wallet-transactions-list">
+      <div className="wallet-transaction-search" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
+        <label htmlFor="wallet-transaction-search-input" className="sr-only">Search wallet transactions</label>
+        <input
+          id="wallet-transaction-search-input"
+          type="search"
+          className="form-input"
+          style={{ flex: '1 1 200px', minWidth: 0 }}
+          placeholder="Search transaction ID, note or amount..."
+          value={transactionSearch}
+          onChange={(event) => setTransactionSearch(event.currentTarget.value)}
+          aria-label="Search wallet transactions"
+          data-testid="wallet-transaction-search"
+        />
+        <select
+          className="form-input"
+          style={{ flex: '0 1 145px' }}
+          value={transactionFilter}
+          onChange={(event) => setTransactionFilter(event.currentTarget.value as typeof transactionFilter)}
+          aria-label="Filter wallet transactions"
+          data-testid="wallet-transaction-filter"
+        >
+          <option value="ALL">All transactions</option>
+          <option value="CREDIT">Credits</option>
+          <option value="DEBIT">Debits</option>
+        </select>
+        {(transactionSearch || transactionFilter !== 'ALL') && (
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => { setTransactionSearch(''); setTransactionFilter('ALL'); }}>
+            Clear
+          </button>
+        )}
+      </div>
+      <div id="wallet-transactions-list" aria-live="polite">
         {entries.length === 0 ? (
           <p
             style={{
@@ -215,8 +262,12 @@ export const WalletTab: React.FC<WalletTabProps> = ({
           >
             No transactions yet.
           </p>
+        ) : filteredEntries.length === 0 ? (
+          <p style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1rem' }}>
+            No wallet transactions match this search or filter.
+          </p>
         ) : (
-          entries.slice(0, 20).map(([txId, t]) => (
+          filteredEntries.slice(0, 20).map(([txId, t]) => (
             <div
               key={txId}
               style={{
