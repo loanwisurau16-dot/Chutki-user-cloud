@@ -106,7 +106,9 @@ export const DEFAULT_CATEGORIES: CategoryDef[] = [
     keywords: [
       'biscuit', 'cookie', 'chips', 'kurkure', 'lays', 'namkeen', 'bhujia',
       'maggi', 'noodle', 'pasta', 'tea', 'chai', 'coffee', 'juice', 'coke',
-      'pepsi', 'cold drink', 'frooti', 'chocolate', 'snack',
+      'pepsi', 'cold drink', 'colddrink', 'soft drink', 'softdrink',
+      'beverage', 'beverages', 'soda', 'water', 'energy drink',
+      'frooti', 'chocolate', 'snack',
     ],
     active: true,
   },
@@ -360,23 +362,45 @@ export function doesItemMatchCategory(
   if (categoryId === 'FAVORITES') {
     return Boolean(favorites && favorites[`${item.storeId}___${item.itemId}`]);
   }
-  if (item.category) {
-    const itemCat = String(item.category).toUpperCase();
-    if (itemCat === categoryId) return true;
-    const catObj = categories.find((c) => c.id === categoryId);
-    if (
-      catObj &&
-      (itemCat.includes(catObj.id) || itemCat.includes(catObj.name.toUpperCase()))
-    ) {
-      return true;
-    }
+
+  const targetCategory = categories.find((category) => category.id === categoryId);
+  if (!targetCategory) return false;
+
+  const normalizeCategory = (value: unknown) =>
+    String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  // Explicit product categories are authoritative; never reclassify them
+  // into another category because a word in the name happens to overlap.
+  const savedCategory = String(item.category || '').trim();
+  if (savedCategory) {
+    const normalizedSavedCategory = normalizeCategory(savedCategory);
+    const matchingSavedCategory = categories.find((category) =>
+      [category.id, category.name].some(
+        (value) => normalizeCategory(value) === normalizedSavedCategory
+      )
+    );
+    return matchingSavedCategory
+      ? matchingSavedCategory.id === targetCategory.id
+      : normalizedSavedCategory === normalizeCategory(targetCategory.id) ||
+          normalizedSavedCategory === normalizeCategory(targetCategory.name);
   }
-  const catObj = categories.find((c) => c.id === categoryId);
-  if (!catObj || !Array.isArray(catObj.keywords) || catObj.keywords.length === 0) {
+
+  // Use exact tokens for short keywords (e.g. "rin" must not match
+  // the middle of "colddrink"). Longer keywords keep substring matching
+  // so common product plurals and descriptive phrases still work.
+  if (!Array.isArray(targetCategory.keywords) || targetCategory.keywords.length === 0) {
     return false;
   }
   const searchableText = `${item.name || ''} ${item.description || ''} ${item.searchKeywords || ''}`.toLowerCase();
-  return catObj.keywords.some((kw) => searchableText.includes(String(kw).toLowerCase()));
+  const searchableTokens = new Set(searchableText.split(/[^a-z0-9]+/).filter(Boolean));
+  return targetCategory.keywords.some((keyword) => {
+    const normalizedKeyword = String(keyword).trim().toLowerCase();
+    if (!normalizedKeyword) return false;
+    if (/^[a-z0-9]{1,3}$/.test(normalizedKeyword)) {
+      return searchableTokens.has(normalizedKeyword);
+    }
+    return searchableText.includes(normalizedKeyword);
+  });
 }
 
 export interface StoreFilterOption {
