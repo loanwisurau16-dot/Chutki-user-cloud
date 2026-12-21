@@ -59,7 +59,6 @@ jobs:
         run: |
           npm install @capacitor/core@^6.2.0 @capacitor/cli@^6.2.0 @capacitor/android@^6.2.0 \
             @capacitor/app@^6.0.0 \
-            @codetrix-studio/capacitor-google-auth@^3.3.6 \
             @capacitor/geolocation@^6.0.0 \
             @capacitor/local-notifications@^6.0.0 \
             @capacitor-community/speech-recognition@^6.0.0 --legacy-peer-deps
@@ -84,11 +83,6 @@ jobs:
             "appName": "Chutki",
             "webDir": "dist",
             "plugins": {
-              "GoogleAuth": {
-                "scopes": ["profile", "email"],
-                "serverClientId": "396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com",
-                "forceCodeForRefreshToken": true
-              },
               "LocalNotifications": {
                 "smallIcon": "ic_stat_chutki",
                 "iconColor": "#0c831f",
@@ -213,11 +207,6 @@ jobs:
         run: |
           sed -i '/<application/i \    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-feature android:name="android.hardware.location.gps" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />' android/app/src/main/AndroidManifest.xml
 
-      - name: Configure Android strings.xml for Google Sign-In
-        run: |
-          if ! grep -q "server_client_id" android/app/src/main/res/values/strings.xml; then
-            sed -i 's|</resources>|    <string name="server_client_id">396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com</string>\n</resources>|' android/app/src/main/res/values/strings.xml
-          fi
 
       - name: Set increasing Android version code
         run: |
