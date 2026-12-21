@@ -17,7 +17,6 @@
     "@capacitor/core": "^6.2.0",
     "@capacitor/geolocation": "^6.0.0",
     "@capacitor/local-notifications": "^6.0.0",
-    "@codetrix-studio/capacitor-google-auth": "^3.3.6",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/qrcode": "^1.5.6",
