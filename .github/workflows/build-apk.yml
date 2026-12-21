@@ -97,6 +97,34 @@ jobs:
           npx cap add android
           npx cap sync android
 
+      - name: Install secure in-app Customer APK updater
+        run: |
+          mkdir -p android/app/src/main/java/com/chutki/user android/app/src/main/res/xml
+          cp android-overlay/MainActivity.java android/app/src/main/java/com/chutki/user/MainActivity.java
+          cp android-overlay/CustomerAppUpdateChecker.java android/app/src/main/java/com/chutki/user/CustomerAppUpdateChecker.java
+          cp android-overlay/update_file_paths.xml android/app/src/main/res/xml/update_file_paths.xml
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("android/app/src/main/AndroidManifest.xml")
+          source = path.read_text()
+          if "android.permission.REQUEST_INSTALL_PACKAGES" not in source:
+              source = source.replace("<application", '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n\n    <application', 1)
+          if "androidx.core.content.FileProvider" not in source:
+              provider = """
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="\${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/update_file_paths" />
+                  </provider>
+              """
+              source = source.replace("</application>", provider + "\n    </application>", 1)
+          path.write_text(source)
+          PY
+
       # =========================================================================
       # 1. APP HOME-SCREEN ICON GENERATION (Safe-Zone Centered)
       # =========================================================================
@@ -199,6 +227,7 @@ jobs:
           if not re.search(r"\bversionCode\s+\d+", source):
               raise SystemExit("Could not find Android versionCode in generated Gradle file")
           source = re.sub(r"\bversionCode\s+\d+", f"versionCode {run_number}", source, count=1)
+          source = re.sub(r"\bversionName\s+['\"][^'\"]+['\"]", f'versionName "1.1.{run_number}"', source, count=1)
           path.write_text(source)
           print(f"Android versionCode set to {run_number}")
           PY
@@ -252,6 +281,64 @@ jobs:
         run: |
           cd android
           ./gradlew signingReport | grep -A 5 "Variant: debug" || true
+
+
+      - name: Verify Customer APK package, version and permanent signing identity
+        if: success() && github.event_name != 'pull_request'
+        env:
+          CHUTKI_RELEASE_KEYSTORE_PASSWORD: \${{ secrets.CHUTKI_RELEASE_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          AAPT="$(find "$SDK_ROOT/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          test -x "$APKSIGNER" && test -x "$AAPT"
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          KEY_CERT="$(keytool -exportcert -keystore android/app/signing/chutki-release.jks -storepass "$CHUTKI_RELEASE_KEYSTORE_PASSWORD" -alias chutki-release | sha256sum | awk '{print tolower($1)}')"
+          APK_CERTS="$("$APKSIGNER" verify --print-certs "$APK")"
+          APK_CERT="$(printf '%s\n' "$APK_CERTS" | awk 'tolower($0) ~ /certificate sha-256 digest:/ {gsub(/:/,"",$NF); print tolower($NF); exit}')"
+          test -n "$APK_CERT" && test "$KEY_CERT" = "$APK_CERT"
+          BADGING="$("$AAPT" dump badging "$APK" | sed -n '1p')"
+          echo "$BADGING"
+          echo "$BADGING" | grep -F "name='com.chutki.user'" >/dev/null
+          echo "$BADGING" | grep -F "versionCode='$GITHUB_RUN_NUMBER'" >/dev/null
+          echo "$BADGING" | grep -F "versionName='1.1.$GITHUB_RUN_NUMBER'" >/dev/null
+          echo "Customer package/version/permanent-signature verification: PASS"
+
+      - name: Prepare Customer APK and update manifest
+        if: success() && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp android/app/build/outputs/apk/debug/app-debug.apk Chutki-Customer.apk
+          APK_SHA256="$(sha256sum Chutki-Customer.apk | awk '{print $1}')"
+          cat > update.json <<EOF
+          {
+            "app": "customer",
+            "packageName": "com.chutki.user",
+            "versionCode": \${GITHUB_RUN_NUMBER},
+            "versionName": "1.1.\${GITHUB_RUN_NUMBER}",
+            "downloadUrl": "https://github.com/loanwisurau16-dot/Chutki-user-cloud/releases/latest/download/Chutki-Customer.apk",
+            "apkSha256": "$APK_SHA256",
+            "releaseNotes": "Chutki Customer update. Downloaded securely inside the app.",
+            "forceUpdate": false
+          }
+          EOF
+
+      - name: Publish Customer APK release
+        if: success() && github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: customer-v\${{ github.run_number }}
+          name: Chutki Customer v1.1.\${{ github.run_number }}
+          make_latest: true
+          fail_on_unmatched_files: true
+          files: |
+            Chutki-Customer.apk
+            update.json
+        env:
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload APK as Artifact
         uses: actions/upload-artifact@v4
