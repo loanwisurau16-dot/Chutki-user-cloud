@@ -8,7 +8,7 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         CustomerAppUpdateChecker.checkForUpdate(this);
     }
-    @Override protected void onResume() {
+    @Override public void onResume() {
         super.onResume();
         CustomerAppUpdateChecker.resumePendingInstall(this);
     }
