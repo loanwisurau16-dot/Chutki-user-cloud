@@ -113,7 +113,7 @@ jobs:
               provider = """
                   <provider
                       android:name="androidx.core.content.FileProvider"
-                      android:authorities="\${applicationId}.fileprovider"
+                      android:authorities="${applicationId}.fileprovider"
                       android:exported="false"
                       android:grantUriPermissions="true">
                       <meta-data
@@ -286,11 +286,11 @@ jobs:
       - name: Verify Customer APK package, version and permanent signing identity
         if: success() && github.event_name != 'pull_request'
         env:
-          CHUTKI_RELEASE_KEYSTORE_PASSWORD: \${{ secrets.CHUTKI_RELEASE_KEYSTORE_PASSWORD }}
+          CHUTKI_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.CHUTKI_RELEASE_KEYSTORE_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
-          SDK_ROOT="\${ANDROID_HOME:-\${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           AAPT="$(find "$SDK_ROOT/build-tools" -type f -name aapt | sort -V | tail -n 1)"
           test -x "$APKSIGNER" && test -x "$AAPT"
@@ -317,8 +317,8 @@ jobs:
           {
             "app": "customer",
             "packageName": "com.chutki.user",
-            "versionCode": \${GITHUB_RUN_NUMBER},
-            "versionName": "1.1.\${GITHUB_RUN_NUMBER}",
+            "versionCode": ${GITHUB_RUN_NUMBER},
+            "versionName": "1.1.${GITHUB_RUN_NUMBER}",
             "downloadUrl": "https://github.com/loanwisurau16-dot/Chutki-user-cloud/releases/latest/download/Chutki-Customer.apk",
             "apkSha256": "$APK_SHA256",
             "releaseNotes": "Chutki Customer update. Downloaded securely inside the app.",
@@ -330,15 +330,15 @@ jobs:
         if: success() && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: customer-v\${{ github.run_number }}
-          name: Chutki Customer v1.1.\${{ github.run_number }}
+          tag_name: customer-v${{ github.run_number }}
+          name: Chutki Customer v1.1.${{ github.run_number }}
           make_latest: true
           fail_on_unmatched_files: true
           files: |
             Chutki-Customer.apk
             update.json
         env:
-          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload APK as Artifact
         uses: actions/upload-artifact@v4
