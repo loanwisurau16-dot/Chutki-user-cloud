@@ -196,9 +196,9 @@ jobs:
           path = Path("android/app/build.gradle")
           source = path.read_text()
           run_number = os.environ["GITHUB_RUN_NUMBER"]
-          if not re.search(r"\\bversionCode\\s+\\d+", source):
+          if not re.search(r"\bversionCode\s+\d+", source):
               raise SystemExit("Could not find Android versionCode in generated Gradle file")
-          source = re.sub(r"\\bversionCode\\s+\\d+", f"versionCode {run_number}", source, count=1)
+          source = re.sub(r"\bversionCode\s+\d+", f"versionCode {run_number}", source, count=1)
           path.write_text(source)
           print(f"Android versionCode set to {run_number}")
           PY
