@@ -95,9 +95,13 @@ public final class CustomerAppUpdateChecker {
         progress.setMessage("Downloading APK securely inside the app…");
         progress.setIndeterminate(true);
         progress.setCancelable(false);
-        progress.setButton(ProgressDialog.BUTTON_NEGATIVE, "Cancel", (d, w) -> {});
         AtomicBoolean cancelled = new AtomicBoolean(false);
         AtomicReference<HttpURLConnection> active = new AtomicReference<>();
+        progress.setButton(ProgressDialog.BUTTON_NEGATIVE, "Cancel", (d, w) -> {
+            cancelled.set(true);
+            HttpURLConnection connection = active.get();
+            if (connection != null) connection.disconnect();
+        });
         progress.setOnCancelListener(d -> {
             cancelled.set(true);
             HttpURLConnection connection = active.get();
