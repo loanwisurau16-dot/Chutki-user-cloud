@@ -188,6 +188,54 @@ jobs:
             sed -i 's|</resources>|    <string name="server_client_id">396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com</string>\n</resources>|' android/app/src/main/res/values/strings.xml
           fi
 
+      - name: Set increasing Android version code
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          path = Path("android/app/build.gradle")
+          source = path.read_text()
+          run_number = os.environ["GITHUB_RUN_NUMBER"]
+          if not re.search(r"\\bversionCode\\s+\\d+", source):
+              raise SystemExit("Could not find Android versionCode in generated Gradle file")
+          source = re.sub(r"\\bversionCode\\s+\\d+", f"versionCode {run_number}", source, count=1)
+          path.write_text(source)
+          print(f"Android versionCode set to {run_number}")
+          PY
+
+      - name: Configure persistent Chutki signing key
+        env:
+          CHUTKI_RELEASE_KEYSTORE_BASE64: ${{ secrets.CHUTKI_RELEASE_KEYSTORE_BASE64 }}
+          CHUTKI_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.CHUTKI_RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$CHUTKI_RELEASE_KEYSTORE_BASE64" ] || [ -z "$CHUTKI_RELEASE_KEYSTORE_PASSWORD" ]; then
+            if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+              echo "PR build: using temporary debug signing only; no distributable APK should be published."
+              exit 0
+            fi
+            echo "::error::Add CHUTKI_RELEASE_KEYSTORE_BASE64 and CHUTKI_RELEASE_KEYSTORE_PASSWORD in GitHub Actions secrets before building a distributable APK."
+            exit 1
+          fi
+
+          mkdir -p android/app/signing
+          printf '%s' "$CHUTKI_RELEASE_KEYSTORE_BASE64" | base64 --decode > android/app/signing/chutki-release.jks
+          chmod 600 android/app/signing/chutki-release.jks
+
+          cat <<'EOF' >> android/app/build.gradle
+
+          // Persistent Chutki signing key: reused for every distributable APK build.
+          android {
+              signingConfigs {
+                  debug {
+                      storeFile file("signing/chutki-release.jks")
+                      storePassword System.getenv("CHUTKI_RELEASE_KEYSTORE_PASSWORD")
+                      keyAlias "chutki-release"
+                      keyPassword System.getenv("CHUTKI_RELEASE_KEYSTORE_PASSWORD")
+                  }
+              }
+          }
+          EOF
+
       - name: Grant Execute Permission to Gradle
         run: |
           chmod +x android/gradlew
@@ -195,6 +243,7 @@ jobs:
       - name: Build Debug APK with Gradle
         env:
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx2560m -Dfile.encoding=UTF-8"
+          CHUTKI_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.CHUTKI_RELEASE_KEYSTORE_PASSWORD }}
         run: |
           cd android
           ./gradlew assembleDebug -x lint -x test --no-daemon
