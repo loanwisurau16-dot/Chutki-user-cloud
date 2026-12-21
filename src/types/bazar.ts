@@ -281,6 +281,8 @@ export interface AdminSettings {
   allowVoiceSearch?: boolean;
   maintenanceMode?: boolean;
   maintenanceMessage?: string;
+  /** Per-session flag returned by the Worker; the private allow-list is never sent to customers. */
+  maintenanceAccessGranted?: boolean;
   announcementActive?: boolean;
   announcementText?: string;
   customCategories?: CategoryDef[];
